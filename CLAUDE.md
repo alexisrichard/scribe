@@ -30,8 +30,11 @@ These have burned other people building this exact thing. Violating them loses d
    will diverge. Version the contract from the first commit.
 3. **The pipeline never runs transcription while a recording is active.** 16GB M1 Pro. Queue and
    drain after the meeting ends.
-4. **Whisper's language is pinned, never auto-detected.** See `Specs/02-pipeline-worker.md`.
-5. **VAD before transcription, always.** large-v3 hallucinates on silence.
+4. **The transcription language is pinned per job, never auto-detected.** See
+   `Specs/02-pipeline-worker.md`. (Engine is Apple SpeechAnalyzer per D-17; the rule survives
+   any engine.)
+5. **If a Whisper engine is ever used, VAD before transcription, always** — large-v3
+   hallucinates on silence. Not applicable to SpeechAnalyzer (verified; see D-11/D-17).
 6. **The vault holds text only.** Audio in the vault destroys LiveSync.
 7. **The recording indicator must be unambiguous.** Consent posture depends on the human always
    knowing the state without thinking about it.
@@ -43,8 +46,14 @@ These have burned other people building this exact thing. Violating them loses d
 - **Job state is directory state.** `inbox/ → processing/ → done/ → failed/`. Debuggable with `ls`.
   Do not introduce a database for this.
 - **`failed/` is a place you actually look.** Anything that lands there emits a notification.
-- Swift for anything touching Core Audio or EventKit. Python for the pipeline worker.
-- Shell out to `whisper.cpp` and `ffmpeg` binaries rather than binding to them.
+- Swift for anything touching Core Audio, EventKit, or the Speech framework. Python for the
+  pipeline worker.
+- Shell out to helper binaries (`scribe-transcribe`, `scribe-cal`, `ffmpeg`) rather than
+  binding to frameworks from Python.
+- **Deployed runtime lives outside `~/Documents`** (`~/.local/share/scribe`, `~/.local/bin`):
+  launchd agents have no TCC grant for Documents/Desktop/Downloads and die with EPERM if the
+  venv or binaries live there. `bootstrap.sh` handles this; don't "simplify" it into symlinks
+  back into the repo.
 
 ## Git
 

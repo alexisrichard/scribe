@@ -1,0 +1,145 @@
+"""Configuration loading.
+
+Everything lives in one TOML file (default ~/.config/scribe/config.toml, override
+with $SCRIBE_CONFIG). No hardcoded paths anywhere else — a new Mac is likely and
+the stack must come back from a bootstrap script.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DEFAULT_CONFIG_PATH = "~/.config/scribe/config.toml"
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Config:
+    jobs_root: Path
+    archive: Path
+    vault: Path
+    glossary: Path
+    state_dir: Path
+
+    tool_transcribe: str
+    tool_cal: str
+    tool_ffmpeg: str
+    tool_ffprobe: str
+
+    default_language: str
+    locales: dict[str, str] = field(default_factory=dict)
+
+    min_duration_s: float = 30.0
+    done_keep_days: int = 3
+    recording_state_ttl_s: int = 300
+    calendar_slack_s: int = 300
+
+    opus_bitrate: str = "32k"
+    retention_audio_days: int = 90
+
+    @property
+    def inbox(self) -> Path:
+        return self.jobs_root / "inbox"
+
+    @property
+    def processing(self) -> Path:
+        return self.jobs_root / "processing"
+
+    @property
+    def done(self) -> Path:
+        return self.jobs_root / "done"
+
+    @property
+    def failed(self) -> Path:
+        return self.jobs_root / "failed"
+
+    @property
+    def tmp(self) -> Path:
+        # Same filesystem as inbox/ so rename() into it is atomic.
+        return self.jobs_root / ".tmp"
+
+    @property
+    def worker_lock(self) -> Path:
+        return self.state_dir / "worker.lock"
+
+    @property
+    def recording_state(self) -> Path:
+        return self.state_dir / "recording.json"
+
+    @property
+    def worker_log(self) -> Path:
+        return self.state_dir / "worker.log"
+
+    def locale_for(self, language: str) -> str:
+        try:
+            return self.locales[language]
+        except KeyError:
+            raise ConfigError(
+                f"no locale mapping for language '{language}' in [transcribe.locales]; "
+                f"the language is pinned per job and must map to a SpeechTranscriber locale"
+            ) from None
+
+    def job_dirs(self) -> list[Path]:
+        return [self.inbox, self.processing, self.done, self.failed, self.tmp]
+
+
+def _expand(value: str) -> Path:
+    return Path(os.path.expanduser(value))
+
+
+def config_path() -> Path:
+    return _expand(os.environ.get("SCRIBE_CONFIG", DEFAULT_CONFIG_PATH))
+
+
+def load(path: Path | None = None) -> Config:
+    path = path or config_path()
+    if not path.exists():
+        raise ConfigError(
+            f"config not found at {path} — run bootstrap.sh, or set $SCRIBE_CONFIG"
+        )
+    with open(path, "rb") as f:
+        raw = tomllib.load(f)
+
+    def section(name: str) -> dict:
+        value = raw.get(name, {})
+        if not isinstance(value, dict):
+            raise ConfigError(f"[{name}] must be a table")
+        return value
+
+    paths = section("paths")
+    tools = section("tools")
+    transcribe = section("transcribe")
+    worker = section("worker")
+    archive = section("archive")
+    retention = section("retention")
+
+    def required_path(key: str) -> Path:
+        if key not in paths:
+            raise ConfigError(f"missing [paths].{key} in {path}")
+        return _expand(paths[key])
+
+    return Config(
+        jobs_root=required_path("jobs_root"),
+        archive=required_path("archive"),
+        vault=required_path("vault"),
+        glossary=required_path("glossary"),
+        state_dir=_expand(paths.get("state_dir", "~/.local/state/scribe")),
+        tool_transcribe=tools.get("transcribe", "scribe-transcribe"),
+        tool_cal=tools.get("cal", "scribe-cal"),
+        tool_ffmpeg=tools.get("ffmpeg", "ffmpeg"),
+        tool_ffprobe=tools.get("ffprobe", "ffprobe"),
+        default_language=transcribe.get("default_language", "fr"),
+        locales=dict(transcribe.get("locales", {"fr": "fr-FR", "en": "en-US"})),
+        min_duration_s=float(worker.get("min_duration_s", 30)),
+        done_keep_days=int(worker.get("done_keep_days", 3)),
+        recording_state_ttl_s=int(worker.get("recording_state_ttl_s", 300)),
+        calendar_slack_s=int(worker.get("calendar_slack_s", 300)),
+        opus_bitrate=str(archive.get("opus_bitrate", "32k")),
+        retention_audio_days=int(retention.get("audio_days", 90)),
+    )

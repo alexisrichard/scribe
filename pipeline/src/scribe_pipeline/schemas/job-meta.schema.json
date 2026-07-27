@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://scribe.local/schemas/job-meta.schema.json",
+  "title": "scribe job metadata",
+  "description": "Written last into a job folder; its presence is the completion signal. See Guidelines/ARCHITECTURE.md.",
+  "type": "object",
+  "required": ["schema_version", "job_id", "source", "started_at", "ended_at", "tracks", "language"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Mandatory. The mac and usb sources will diverge; version the contract."
+    },
+    "job_id": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z-[a-z0-9]{6}$",
+      "description": "ISO8601 UTC start plus a short random suffix, e.g. 2026-08-14T093012Z-a1b2c3"
+    },
+    "source": {
+      "enum": ["mac", "usb", "manual"],
+      "description": "manual = hand-enqueued via `scribe process`; treated like usb (no daemon fields) but with an exact clock."
+    },
+    "started_at": { "type": "string", "format": "date-time" },
+    "ended_at": { "type": "string", "format": "date-time" },
+    "tracks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["file", "role"],
+        "additionalProperties": false,
+        "properties": {
+          "file": { "type": "string", "description": "Relative to the job folder" },
+          "role": {
+            "enum": ["mic", "sys", "single"],
+            "description": "mic -> labelled 'Me', sys -> labelled 'Them', single -> unlabelled"
+          },
+          "sample_rate": { "type": "integer" },
+          "channels": { "type": "integer" },
+          "sha256": { "type": "string" }
+        }
+      }
+    },
+    "language": {
+      "type": "string",
+      "default": "fr",
+      "description": "Pinned, never auto-detected (D-10). Default fr; override for the English 10%."
+    },
+    "trigger_app": {
+      "type": "string",
+      "description": "mac only. Human-readable name of the app that acquired the mic."
+    },
+    "bundle_id": {
+      "type": "string",
+      "description": "mac only. The tapped process."
+    },
+    "device_id": {
+      "type": "string",
+      "description": "usb only. Volume UUID of the source recorder."
+    },
+    "source_filename": {
+      "type": "string",
+      "description": "usb only. Original filename on the device, for the ingest manifest."
+    },
+    "calendar": {
+      "type": ["object", "null"],
+      "description": "Null when no event matched. Ambiguous matches attach all candidates rather than guessing (Spec 02, stage 6).",
+      "properties": {
+        "event_id": { "type": "string" },
+        "title": { "type": "string" },
+        "organiser": { "type": "string" },
+        "attendees": { "type": "array", "items": { "type": "string" } },
+        "candidates": {
+          "type": "array",
+          "description": "Populated instead of the above when several events overlap ambiguously.",
+          "items": { "type": "object" }
+        }
+      }
+    },
+    "notes": {
+      "type": "string",
+      "description": "Free text from the capture side, e.g. 'finalized after daemon crash'."
+    }
+  }
+}

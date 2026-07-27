@@ -1,0 +1,79 @@
+"""Manual enqueue: build a valid job folder from audio files.
+
+Used by `scribe process`. Assembles in .tmp/ (same filesystem), writes meta.json
+last, then rename()s into inbox/ atomically — the same contract every capture
+source follows.
+"""
+
+from __future__ import annotations
+
+import shutil
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .config import Config
+from .jobs import SCHEMA_VERSION, new_job_id
+from .util import atomic_write_json, ffprobe_duration_s, iso_utc, sha256_file
+
+
+def enqueue(
+    cfg: Config,
+    single: Path | None = None,
+    mic: Path | None = None,
+    sys_track: Path | None = None,
+    language: str | None = None,
+    started_at: datetime | None = None,
+) -> str:
+    """Returns the new job id. Either `single`, or both `mic` and `sys_track`."""
+    if single and (mic or sys_track):
+        raise ValueError("give either one audio file or --mic/--sys, not both")
+    if (mic is None) != (sys_track is None):
+        raise ValueError("--mic and --sys must be given together")
+    if not single and not mic:
+        raise ValueError("no audio given")
+
+    language = language or cfg.default_language
+    if language not in cfg.locales:
+        raise ValueError(f"language '{language}' has no locale mapping in config")
+
+    sources = (
+        [(single, "audio.wav", "single")] if single
+        else [(mic, "mic.wav", "mic"), (sys_track, "sys.wav", "sys")]
+    )
+    for path, _, _ in sources:
+        if not path.exists():
+            raise FileNotFoundError(path)
+
+    longest = max(ffprobe_duration_s(cfg.tool_ffprobe, p) for p, _, _ in sources)
+
+    if started_at is None:
+        # Best guess for a hand-dropped file: it was recorded ending at its mtime.
+        mtime = min(p.stat().st_mtime for p, _, _ in sources)
+        started_at = datetime.fromtimestamp(mtime, tz=timezone.utc) - timedelta(seconds=longest)
+    ended_at = started_at + timedelta(seconds=longest)
+
+    job_id = new_job_id(started_at)
+    for directory in cfg.job_dirs():
+        directory.mkdir(parents=True, exist_ok=True)
+    staging = cfg.tmp / job_id
+    staging.mkdir()
+
+    tracks = []
+    for path, name, role in sources:
+        target = staging / name
+        shutil.copyfile(path, target)
+        tracks.append({"file": name, "role": role, "sha256": sha256_file(target)})
+
+    # meta.json last: its presence is the completion signal.
+    atomic_write_json(staging / "meta.json", {
+        "schema_version": SCHEMA_VERSION,
+        "job_id": job_id,
+        "source": "manual",
+        "started_at": iso_utc(started_at),
+        "ended_at": iso_utc(ended_at),
+        "tracks": tracks,
+        "language": language,
+    })
+
+    staging.rename(cfg.inbox / job_id)
+    return job_id

@@ -105,11 +105,14 @@ you which process to tap — so unrelated system audio is never captured.
 
 ---
 
-### D-09 — Whisper `large-v3`, not `large-v3-turbo`
+### D-09 — Whisper `large-v3`, not `large-v3-turbo` — **superseded by D-17**
 
 **Why:** turbo is a distillation and gives up accuracy. Under D-05 the transcript is the
 deliverable, the pipeline is async so latency is irrelevant, and the primary language is French
 where the margin matters more. ~4–6× realtime on M1 Pro: a one-hour meeting in 10–15 minutes.
+
+**Superseded 2026-07-27:** the engine is Apple SpeechAnalyzer (D-17). This decision predates
+that API being an option; the whisper.cpp path was never built.
 
 ---
 
@@ -123,12 +126,16 @@ pinning safe.
 
 ---
 
-### D-11 — VAD is mandatory, not an optimisation
+### D-11 — VAD is mandatory, not an optimisation — **scoped to Whisper engines by D-17**
 
 Silero VAD strips non-speech before transcription.
 
 **Why:** `large-v3` hallucinates confidently during silence — repeated phrases, invented
 sentences. This is the single most common way local Whisper setups produce embarrassing output.
+
+**Scoped 2026-07-27:** this is a mitigation for a Whisper failure mode. SpeechAnalyzer (D-17)
+handles silence natively — verified with an 8 s mid-meeting silence producing no hallucinated
+output. If a Whisper engine is ever added, VAD becomes mandatory again for that path.
 
 ---
 
@@ -175,3 +182,39 @@ feature needs. Adding it later means re-transcribing the entire back catalogue.
 from Terminal inherits Terminal's grants, which works until it doesn't and produces baffling
 failures. Changing the signature silently drops existing grants. Fix the bundle ID and get a
 signing identity before writing capture code.
+
+---
+
+### D-17 — Transcription engine is Apple SpeechAnalyzer, not whisper.cpp (2026-07-27)
+
+Decided with Alexis during the Phase 1 build session, prompted by his direct experience with
+Apple's on-device transcription being good. Supersedes D-09; scopes D-11.
+
+**What:** stage 4 shells out to `scribe-transcribe`, a small Swift CLI wrapping the
+`SpeechAnalyzer` / `SpeechTranscriber` API (macOS 26+). Locale pinned per job (D-10 unchanged),
+glossary injected via `AnalysisContext.contextualStrings` (D-12 mechanism changed, intent
+unchanged), word-level timestamps + confidence via `audioTimeRange` /
+`transcriptionConfidence` attributes (D-15 unchanged).
+
+**Why:**
+- Verified on this machine (macOS 26.5.1): fr_FR supported, ~14× realtime for file
+  transcription (85 s of audio in ~1.5 s per track), model managed by the OS (~zero setup),
+  no TCC prompt for file-based analysis.
+- No hallucination-on-silence failure mode → no VAD stage → the entire class of
+  VAD-timestamp-remapping bugs disappears. Timestamps come out in original-audio time.
+- No 16 kHz downsample stage: the engine takes original files directly.
+- No 3 GB model download, no whisper.cpp build, native arm64 + ANE.
+
+**Accepted costs / open items:**
+- French accuracy vs whisper large-v3 on real meeting audio is unproven either way; published
+  comparisons are mostly English. **Judge on the first real recorded meetings** — the archive
+  keeps the audio 90 days, so A/B re-transcription is possible if quality disappoints.
+- Contextual-string biasing was observed to be weak on invented proper nouns in synthetic
+  tests. If real names keep failing, the stronger tool is `SFCustomLanguageModelData`
+  (custom LM + pronunciations) — do not build until observed on real audio.
+- The engine is not versioned by us: an OS update can change transcription behaviour
+  silently. `transcript.json` records `engine` per job for forensics.
+
+**Escape hatch:** stage 4 is one function behind the job contract. A whisper.cpp path (with
+its mandatory VAD, per D-11) can be added as a config-selectable engine without touching
+anything else. Nothing downstream knows which engine ran.

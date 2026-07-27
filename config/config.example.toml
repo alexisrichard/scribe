@@ -1,0 +1,38 @@
+# scribe configuration — copy to ~/.config/scribe/config.toml (bootstrap.sh does this).
+# This file is the ONLY place paths live. No hardcoded paths anywhere else.
+
+[paths]
+jobs_root = "~/Scribe"                     # inbox/ processing/ done/ failed/ live under here
+archive   = "~/Scribe/archive"             # point at an external SSD when one exists (D-14)
+vault     = "~/Documents/Vault"            # becomes the Obsidian vault in Phase 0
+glossary  = "~/.config/scribe/glossary.txt"
+state_dir = "~/.local/state/scribe"
+
+[tools]
+# Resolved via PATH when not absolute. bootstrap.sh symlinks the Swift helpers
+# into ~/.local/bin.
+transcribe = "scribe-transcribe"
+cal        = "scribe-cal"
+ffmpeg     = "ffmpeg"
+ffprobe    = "ffprobe"
+
+[transcribe]
+# Language is pinned per job, never auto-detected (D-10). 90% fr / 10% en.
+default_language = "fr"
+
+[transcribe.locales]
+# job language code -> SpeechTranscriber locale
+fr = "fr-FR"
+en = "en-US"
+
+[worker]
+min_duration_s = 30          # shorter than this is a misfire, not a meeting
+done_keep_days = 3           # job folders linger in done/ this long after archive verify
+recording_state_ttl_s = 300  # recording.json older than this = daemon crashed, not recording
+calendar_slack_s = 300       # calendar lookup window padding around the job
+
+[archive]
+opus_bitrate = "32k"         # D-14: 24–32 kbps, ~11 MB/hour
+
+[retention]
+audio_days = 90              # D-14: audio expires, text is forever

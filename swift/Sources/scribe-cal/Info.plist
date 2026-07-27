@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.alexisrichard.scribe.cal</string>
+	<key>CFBundleName</key>
+	<string>scribe-cal</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>scribe-cal looks up which calendar event overlaps a recorded meeting so the transcript can be titled and attributed.</string>
+</dict>
+</plist>

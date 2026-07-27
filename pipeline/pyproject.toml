@@ -1,0 +1,26 @@
+[project]
+name = "scribe-pipeline"
+version = "0.1.0"
+description = "scribe pipeline worker: job folders in, vault notes and archived audio out"
+requires-python = ">=3.12"
+dependencies = [
+    "jsonschema>=4.21",
+]
+
+[project.scripts]
+scribe = "scribe_pipeline.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/scribe_pipeline"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

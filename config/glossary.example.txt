@@ -1,0 +1,9 @@
+# scribe glossary — copy to ~/.config/scribe/glossary.txt and append as names
+# are learned (D-12). One term per line; # comments and blank lines ignored.
+# Fed to the transcriber as contextual vocabulary: colleague names, project
+# names, company acronyms — exactly what French transcription gets wrong.
+#
+# Observed on macOS 26.5.1: contextual biasing is weak for invented words; real
+# names fare better. If a critical term keeps failing, Apple's stronger
+# mechanism is a custom language model (SFCustomLanguageModelData) — build only
+# if actually needed.

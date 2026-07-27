@@ -1,0 +1,441 @@
+"""The pipeline stages, in order.
+
+Each stage is a function (cfg, job) -> dict; the returned dict is recorded in
+progress.json alongside the completion timestamp. Stages communicate through
+files in the job's work/ directory, never through memory — that is what makes
+a resumed job re-enter cleanly at the first incomplete stage.
+
+Engine note: with Apple SpeechAnalyzer there is no VAD stage and no 16 kHz
+downsample — both existed in the original spec because of Whisper failure modes
+(hallucination on silence, fixed input rate). SpeechAnalyzer takes the original
+files and returns timestamps in original-audio time, which removes the
+VAD-timestamp-remapping risk entirely. See DECISIONS.md D-17.
+"""
+
+from __future__ import annotations
+
+import importlib.resources
+import json
+import logging
+import shutil
+from pathlib import Path
+
+import jsonschema
+
+from .config import Config
+from .jobs import Job
+from .util import (
+    ToolError,
+    atomic_write_json,
+    ffprobe_duration_s,
+    parse_iso,
+    read_json,
+    run,
+    sha256_file,
+)
+
+log = logging.getLogger("scribe")
+
+ROLE_LABELS = {"mic": "Me", "sys": "Them", "single": None}
+
+
+class StageError(Exception):
+    """A stage failed in a way a human needs to look at."""
+
+
+def _load_schema() -> dict:
+    ref = importlib.resources.files("scribe_pipeline") / "schemas" / "job-meta.schema.json"
+    return json.loads(ref.read_text(encoding="utf-8"))
+
+
+# --- 1. validate -------------------------------------------------------------
+
+def validate(cfg: Config, job: Job) -> dict:
+    try:
+        meta = job.meta()
+    except (json.JSONDecodeError, OSError) as e:
+        raise StageError(f"meta.json unreadable: {e}") from e
+
+    try:
+        jsonschema.validate(meta, _load_schema())
+    except jsonschema.ValidationError as e:
+        raise StageError(f"meta.json fails schema: {e.message}") from e
+
+    if meta["job_id"] != job.id:
+        raise StageError(f"meta job_id '{meta['job_id']}' does not match folder name '{job.id}'")
+
+    for track in meta["tracks"]:
+        # The contract says "relative to the job folder" — enforce it, or a
+        # crafted meta.json could point stages at arbitrary paths.
+        if Path(track["file"]).name != track["file"]:
+            raise StageError(f"track file must be a bare filename: {track['file']!r}")
+        audio = job.path / track["file"]
+        if not audio.exists():
+            raise StageError(f"track file missing: {track['file']}")
+        if audio.stat().st_size == 0:
+            raise StageError(f"track file empty: {track['file']}")
+        if expected := track.get("sha256"):
+            actual = sha256_file(audio)
+            if actual != expected:
+                raise StageError(
+                    f"checksum mismatch on {track['file']}: meta says {expected[:12]}…, file is {actual[:12]}…"
+                )
+
+    roles = [t["role"] for t in meta["tracks"]]
+    if len(set(roles)) != len(roles):
+        raise StageError(f"duplicate track roles: {roles}")
+
+    if meta["language"] not in cfg.locales:
+        raise StageError(
+            f"language '{meta['language']}' has no locale mapping in config [transcribe.locales]"
+        )
+
+    return {"tracks": roles}
+
+
+# --- 2. probe ----------------------------------------------------------------
+
+def probe(cfg: Config, job: Job) -> dict:
+    """Duration check. Below the floor it is a misfire, not a meeting."""
+    meta = job.meta()
+    durations = {}
+    for track in meta["tracks"]:
+        audio = job.path / track["file"]
+        durations[track["role"]] = ffprobe_duration_s(cfg.tool_ffprobe, audio)
+
+    longest = max(durations.values())
+    if longest < cfg.min_duration_s:
+        raise StageError(
+            f"longest track is {longest:.1f}s, below the {cfg.min_duration_s:.0f}s floor — misfire?"
+        )
+    return {"durations_s": durations}
+
+
+# --- 3. transcribe -----------------------------------------------------------
+
+def transcribe(cfg: Config, job: Job) -> dict:
+    """Each track independently, locale pinned from meta (D-10), glossary injected (D-12)."""
+    meta = job.meta()
+    locale = cfg.locale_for(meta["language"])
+    durations = (job.stage_result("probe") or {}).get("durations_s", {})
+    job.work.mkdir(exist_ok=True)
+
+    stats = {}
+    for track in meta["tracks"]:
+        role = track["role"]
+        out = job.work / f"transcript-{role}.json"
+        if out.exists():
+            log.info("%s: transcript-%s.json already present, skipping", job.id, role)
+            stats[role] = "cached"
+            continue
+
+        cmd = [
+            cfg.tool_transcribe,
+            "--audio", str(job.path / track["file"]),
+            "--locale", locale,
+            "--output", str(out),
+        ]
+        if cfg.glossary.exists():
+            cmd += ["--glossary", str(cfg.glossary)]
+
+        duration = durations.get(role, 3600.0)
+        # ~14x realtime observed; allow 2x duration + 10 min for model load/download.
+        run(cmd, timeout_s=duration * 2 + 600)
+        result = read_json(out)
+        stats[role] = f"{len(result['segments'])} segments in {result['elapsed_s']:.1f}s"
+        log.info("%s: transcribed %s (%s)", job.id, role, stats[role])
+
+    return {"locale": locale, "tracks": stats}
+
+
+# --- 4. merge ----------------------------------------------------------------
+
+_SENTENCE_ENDINGS = (".", "!", "?", "…")
+
+# Words that end with '.' without ending a sentence: French honorifics and
+# bare numbers ("M. Dupont", "le 3. point"). Small on purpose.
+_ABBREVIATIONS = {"m.", "mme.", "mlle.", "dr.", "st."}
+
+
+def _is_abbreviation(text: str) -> bool:
+    lowered = text.lower()
+    return lowered in _ABBREVIATIONS or (lowered.endswith(".") and lowered[:-1].isdigit())
+
+
+
+def _split_sentences(segment: dict) -> list[dict]:
+    """Split a transcriber result segment into sentence-level segments using
+    word timings. Finer segments interleave better across tracks and read
+    better as transcript lines. Timestamps stay in original-audio time."""
+    words = segment.get("words") or []
+    if not words:
+        return [segment] if segment["text"].strip() else []
+
+    out: list[dict] = []
+    current: list[dict] = []
+    for word in words:
+        current.append(word)
+        # French quotes close as `. »` — strip closing punctuation AND the
+        # (possibly narrow no-break) space that precedes it.
+        stripped = word["text"].rstrip("\u00bb\"')]\u00a0\u202f ")
+        if stripped.endswith(_SENTENCE_ENDINGS) and not _is_abbreviation(stripped):
+            out.append(_sentence_from(current))
+            current = []
+    if current:
+        out.append(_sentence_from(current))
+    return out
+
+
+def _sentence_from(words: list[dict]) -> dict:
+    return {
+        "start": words[0]["start"],
+        "end": words[-1]["end"],
+        "text": " ".join(w["text"] for w in words),
+        "words": words,
+    }
+
+
+def merge(cfg: Config, job: Job) -> dict:
+    """Interleave all tracks' sentences by start time. mic -> Me, sys -> Them (D-13)."""
+    meta = job.meta()
+    merged: list[dict] = []
+    for track in meta["tracks"]:
+        role = track["role"]
+        transcript = read_json(job.work / f"transcript-{role}.json")
+        for segment in transcript["segments"]:
+            for sentence in _split_sentences(segment):
+                merged.append({"role": role, "label": ROLE_LABELS[role], **sentence})
+
+    merged.sort(key=lambda s: s["start"])
+    atomic_write_json(job.work / "merged.json", {"segments": merged})
+    return {"segments": len(merged)}
+
+
+# --- 5. enrich ---------------------------------------------------------------
+
+def enrich(cfg: Config, job: Job) -> dict:
+    """Calendar lookup via scribe-cal. Absence of calendar access is not a
+    failure — the note still renders, untitled. Ambiguous overlap attaches all
+    candidates rather than guessing (Spec 02 stage 6)."""
+    meta = job.meta()
+    started = parse_iso(meta["started_at"])
+    ended = parse_iso(meta["ended_at"])
+
+    calendar = meta.get("calendar")  # the mac daemon may have attached it already
+    source = "meta"
+    if not calendar:
+        source = "scribe-cal"
+        calendar = _lookup_calendar(cfg, started, ended)
+
+    atomic_write_json(job.work / "calendar.json", {"calendar": calendar})
+    return {"source": source, "matched": bool(calendar and calendar.get("event_id"))}
+
+
+def _lookup_calendar(cfg: Config, started, ended) -> dict | None:
+    from datetime import timedelta
+
+    from .util import iso_utc
+
+    window_from = iso_utc(started - timedelta(seconds=cfg.calendar_slack_s))
+    window_to = iso_utc(ended + timedelta(seconds=cfg.calendar_slack_s))
+    try:
+        proc = run([cfg.tool_cal, "--from", window_from, "--to", window_to], timeout_s=60)
+    except ToolError as e:
+        log.warning("calendar lookup unavailable (%s); note will be untitled", e)
+        return None
+
+    events = json.loads(proc.stdout).get("events", [])
+    scored = []
+    for event in events:
+        overlap = _overlap_s(parse_iso(event["start"]), parse_iso(event["end"]), started, ended)
+        if overlap > 0:
+            scored.append((overlap, event))
+    if not scored:
+        return None
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    top_overlap, top = scored[0]
+    if len(scored) > 1 and scored[1][0] >= 0.8 * top_overlap:
+        # Two events cover this meeting almost equally — do not guess silently.
+        return {"candidates": [event for _, event in scored]}
+    return {
+        "event_id": top["event_id"],
+        "title": top["title"],
+        "organiser": top.get("organiser"),
+        "attendees": top.get("attendees", []),
+    }
+
+
+def _overlap_s(a_start, a_end, b_start, b_end) -> float:
+    latest_start = max(a_start, b_start)
+    earliest_end = min(a_end, b_end)
+    return max(0.0, (earliest_end - latest_start).total_seconds())
+
+
+# --- 6. render ---------------------------------------------------------------
+
+def render(cfg: Config, job: Job) -> dict:
+    from .render import render_note, render_transcript_json
+
+    meta = job.meta()
+    merged = read_json(job.work / "merged.json")["segments"]
+    calendar = read_json(job.work / "calendar.json")["calendar"]
+    locale = (job.stage_result("transcribe") or {}).get("locale", "")
+
+    note_name, note_text = render_note(cfg, job, meta, merged, calendar)
+    (job.work / "note.md").write_text(note_text, encoding="utf-8")
+    atomic_write_json(job.work / "transcript.json",
+                      render_transcript_json(job, meta, merged, locale))
+    return {"note_name": note_name}
+
+
+# --- 7. publish --------------------------------------------------------------
+
+def publish(cfg: Config, job: Job) -> dict:
+    """Note into the vault, atomically — LiveSync watches this directory and
+    must never see a partial file. Never overwrite an existing note.
+
+    Idempotent across the crash window between writing the note and recording
+    the stage: an existing note carrying this job_id is adopted, not duplicated.
+    """
+    meta = job.meta()
+    year = job.id[:4]  # must match the archive path year (see render.py)
+    note_name = (job.stage_result("render") or {})["note_name"]
+    note_text = (job.work / "note.md").read_text(encoding="utf-8")
+
+    target_dir = cfg.vault / "Meetings" / year
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    target = target_dir / note_name
+    stem, suffix = target.stem, target.suffix
+    counter = 2
+    while target.exists():
+        if f"job_id: {job.id}" in target.read_text(encoding="utf-8"):
+            log.info("%s: note already published as %s", job.id, target)
+            return {"vault_path": str(target.relative_to(cfg.vault))}
+        target = target_dir / f"{stem}-{counter}{suffix}"
+        counter += 1
+
+    from .util import atomic_write_text
+    atomic_write_text(target, note_text)
+    log.info("%s: published %s", job.id, target)
+    return {"vault_path": str(target.relative_to(cfg.vault))}
+
+
+# --- 8. archive --------------------------------------------------------------
+
+class ArchiveVerifyError(StageError):
+    """The archive copy did not verify. The source is retained (invariant #1)."""
+
+
+def archive(cfg: Config, job: Job) -> dict:
+    """Encode to Opus, write to the archive, verify on the destination, and
+    only then may the source ever be released (invariant #1 — the job folder is
+    not pruned from done/ until well after this).
+
+    Verification is two things, both fail-closed:
+    - checksum: the destination copy is byte-identical to the encode;
+    - duration: the destination mix.opus covers the longest source track. The
+      checksum alone would happily verify a truncated encode.
+    """
+    meta = job.meta()
+    year = job.id[:4]
+    dest_dir = cfg.archive / year / job.id
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    source_duration = max(
+        ffprobe_duration_s(cfg.tool_ffprobe, job.path / t["file"]) for t in meta["tracks"]
+    )
+
+    mix = job.work / "mix.opus"
+    if not mix.exists():
+        _encode_mix(cfg, job, meta, mix, source_duration)
+
+    checksums = {}
+    for source in (mix, job.work / "transcript.json", job.meta_path):
+        checksums[source.name] = _copy_verified(source, dest_dir / source.name)
+
+    _verify_mix_duration(cfg, dest_dir / "mix.opus", source_duration)
+
+    return {"dest": str(dest_dir), "sha256": checksums, "duration_s": source_duration}
+
+
+def _encode_mix(cfg: Config, job: Job, meta: dict, out: Path, duration_s: float) -> None:
+    """Dual-track -> stereo (mic left, sys right) so the sides stay separable.
+    Single-track -> mono. Opus at the configured bitrate (D-14).
+
+    apad + explicit -t: ffmpeg's join filter ends at the SHORTEST input, and
+    real capture tracks never have exactly equal lengths — without padding the
+    archive would be silently truncated to the shorter track.
+    """
+    tracks = {t["role"]: job.path / t["file"] for t in meta["tracks"]}
+    tmp = out.with_name(".mix.opus.tmp")
+    if "mic" in tracks and "sys" in tracks:
+        cmd = [
+            cfg.tool_ffmpeg, "-y", "-loglevel", "error",
+            "-i", str(tracks["mic"]), "-i", str(tracks["sys"]),
+            "-filter_complex",
+            "[0:a]aformat=channel_layouts=mono,apad[l];"
+            "[1:a]aformat=channel_layouts=mono,apad[r];"
+            "[l][r]join=inputs=2:channel_layout=stereo[a]",
+            "-map", "[a]", "-t", f"{duration_s:.3f}",
+            "-c:a", "libopus", "-b:a", cfg.opus_bitrate,
+            "-f", "opus", str(tmp),
+        ]
+    else:
+        only = next(iter(tracks.values()))
+        cmd = [
+            cfg.tool_ffmpeg, "-y", "-loglevel", "error",
+            "-i", str(only),
+            "-ac", "1", "-c:a", "libopus", "-b:a", cfg.opus_bitrate,
+            "-f", "opus", str(tmp),
+        ]
+    run(cmd, timeout_s=3600)
+    tmp.rename(out)
+
+
+def _verify_mix_duration(cfg: Config, dest_mix: Path, source_duration: float,
+                         tolerance_s: float = 2.0) -> None:
+    """The destination audio must cover the longest source track."""
+    dest_duration = ffprobe_duration_s(cfg.tool_ffprobe, dest_mix)
+    if dest_duration < source_duration - tolerance_s:
+        dest_mix.unlink(missing_ok=True)
+        raise ArchiveVerifyError(
+            f"archived mix.opus is {dest_duration:.1f}s but the longest source track "
+            f"is {source_duration:.1f}s — truncated encode; sources retained"
+        )
+
+
+def _copy_verified(source: Path, dest: Path) -> str:
+    """Copy + fsync + re-read checksum on the destination + atomic rename.
+    Fails closed: on mismatch the temp copy is removed and the source kept."""
+    import os
+
+    source_hash = sha256_file(source)
+    tmp = dest.with_name(f".{dest.name}.tmp")
+    with open(source, "rb") as src, open(tmp, "wb") as dst:
+        shutil.copyfileobj(src, dst)
+        dst.flush()
+        os.fsync(dst.fileno())
+
+    dest_hash = sha256_file(tmp)
+    if dest_hash != source_hash:
+        tmp.unlink(missing_ok=True)
+        raise ArchiveVerifyError(
+            f"archive copy of {source.name} failed verification "
+            f"(source {source_hash[:12]}…, destination {dest_hash[:12]}…); source retained"
+        )
+    os.rename(tmp, dest)
+    return dest_hash
+
+
+PIPELINE = [
+    ("validate", validate),
+    ("probe", probe),
+    ("transcribe", transcribe),
+    ("merge", merge),
+    ("enrich", enrich),
+    ("render", render),
+    ("publish", publish),
+    ("archive", archive),
+]

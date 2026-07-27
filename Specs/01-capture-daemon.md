@@ -171,6 +171,20 @@ Writes a job folder per `Guidelines/ARCHITECTURE.md`. Critically:
 - Invoke `scribe-cal` at finalization to attach calendar context while the time window is known
   precisely.
 
+### Recording state file (contract with the pipeline — already implemented on the worker side)
+
+The worker refuses to start a job while a recording is active, checked via
+`~/.local/state/scribe/recording.json`:
+
+```json
+{ "recording": true, "job_id": "<current job>", "updated_at": "<ISO8601 UTC>" }
+```
+
+The daemon must write this on start/stop **and refresh `updated_at` at least every ~60 s while
+recording** — the worker treats anything older than `recording_state_ttl_s` (default 300 s,
+config) as *not recording*, so a crashed daemon cannot wedge the pipeline. Write it atomically
+(temp + rename).
+
 ---
 
 ## Definition of done

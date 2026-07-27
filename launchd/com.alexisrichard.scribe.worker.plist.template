@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Installed by bootstrap.sh with placeholders substituted.
+     WatchPaths fires on inbox/ changes; StartInterval is the safety net —
+     WatchPaths misses events under load (Spec 02) and the periodic tick also
+     retries jobs deferred while a recording was active. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.alexisrichard.scribe.worker</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__SCRIBE_BIN__</string>
+		<string>worker</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+	</dict>
+	<key>WatchPaths</key>
+	<array>
+		<string>__JOBS_ROOT__/inbox</string>
+	</array>
+	<key>StartInterval</key>
+	<integer>600</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>__HOME__/.local/state/scribe/launchd.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/.local/state/scribe/launchd.err.log</string>
+	<key>ProcessType</key>
+	<string>Background</string>
+</dict>
+</plist>

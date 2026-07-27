@@ -26,13 +26,16 @@ still slack in the calendar.
 
 ---
 
-## Phase 1 — Pipeline worker
+## Phase 1 — Pipeline worker — **DONE 2026-07-27**
 **Spec:** `Specs/02-pipeline-worker.md`
 
-- launchd worker, directory state machine, resumability
-- VAD → whisper.cpp `large-v3` → merge → render → publish → archive
-- `scribe-cal` helper
-- Retention pass (dry-run default)
+- [x] launchd worker, directory state machine, resumability
+- [x] transcription → merge → render → publish → archive (engine: Apple SpeechAnalyzer, D-17 —
+      no VAD/downsample stages)
+- [x] `scribe-cal` + `scribe-transcribe` helpers
+- [x] Retention pass (dry-run default)
+- [ ] **Still owed: accuracy judgment on real French meeting audio** (test corpus was
+      synthetic TTS — mechanics proven, transcription quality not yet)
 
 **Fed by hand-dropped `.wav` files.** No capture component required. This is deliberate: it gets
 the whole downstream half working and validated on real French audio while the Core Audio risk is

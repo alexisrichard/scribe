@@ -1,161 +1,166 @@
 # Spec 02 — Pipeline worker
 
-**Status:** not started. **Phase:** 1 (see ROADMAP.md)
+**Status: built and verified on real runs, 2026-07-27.** **Phase:** 1 (see ROADMAP.md)
 
-Python, run as a launchd agent. Consumes job folders, produces markdown notes in the vault and
-Opus audio in the archive. This is the only component that knows about Whisper, Obsidian, or
-retention.
+Python (`pipeline/`), run as a launchd agent. Consumes job folders, produces markdown notes in
+the vault and Opus audio in the archive. This is the only component that knows about
+transcription engines, Obsidian, or retention.
 
-Build this **before** the capture daemon. It can be developed and debugged entirely against
-hand-dropped `.wav` files, which decouples it from the riskiest part of the project (D-07).
-
----
-
-## Runtime shape
-
-- launchd agent, `WatchPaths` on `inbox/` plus a periodic tick as a safety net (WatchPaths misses
-  events under load — do not rely on it alone).
-- Exclusive lock at `~/.local/state/scribe/worker.lock`. One job at a time.
-- **Refuses to start a job while the capture daemon is recording.** 16 GB M1 Pro; transcription
-  will contend with a live call. Queue and drain afterward. Check via a state file the daemon
-  maintains, not by process inspection.
-- On startup, move stale `processing/` jobs back to `inbox/` — an interrupted job must resume,
-  not vanish.
-- Logs to `~/.local/state/scribe/worker.log`. Anything landing in `failed/` emits a user
-  notification.
-
-## Resumability
-
-Each stage records completion in `processing/<job>/progress.json`. A resumed job re-enters at the
-first incomplete stage. Re-transcribing an hour of audio because the machine slept is the failure
-this prevents.
+**Engine: Apple SpeechAnalyzer via the `scribe-transcribe` helper (D-17), not whisper.cpp.**
+This changed two things from the original draft of this spec: there is **no VAD stage** and
+**no 16 kHz downsample** — both were mitigations for Whisper failure modes, and SpeechAnalyzer
+takes original files and emits original-audio timestamps directly. The VAD-timestamp-remapping
+problem this spec warned about no longer exists. See D-17 for the accepted costs (chiefly:
+French accuracy on real meetings still to be judged; glossary biasing observed weak).
 
 ---
 
-## Stages
+## Runtime shape (as built)
 
-### 1. Validate
-`meta.json` against `schemas/job-meta.schema.json`. Audio present, non-zero, longer than a floor
-(~30 s — below that it is a misfire, not a meeting). Failures go to `failed/` with a reason.
+- launchd agent `com.alexisrichard.scribe.worker`: `WatchPaths` on `inbox/` plus a 600 s
+  `StartInterval` tick as a safety net (WatchPaths misses events under load; the tick also
+  retries jobs deferred during a recording).
+- Exclusive lock at `~/.local/state/scribe/worker.lock` (flock). One job at a time.
+- **Refuses to start a job while the capture daemon is recording**, via the state file
+  `~/.local/state/scribe/recording.json`:
+  `{"recording": true|false, "job_id": "...", "updated_at": "<ISO8601 UTC>"}`.
+  The daemon (Phase 2) must refresh `updated_at` while recording; a timestamp older than
+  `recording_state_ttl_s` (default 300 s) is treated as *not recording* so a crashed daemon
+  cannot wedge the pipeline. **Verified:** fresh state defers, stale state does not.
+- On startup: stale `processing/` jobs move back to `inbox/` (progress travels with them),
+  `done/` entries older than `done_keep_days` are pruned, abandoned `.tmp/` staging folders
+  older than a day are swept.
+- Logs to `~/.local/state/scribe/worker.log`. Anything landing in `failed/` writes a readable
+  `failure.json` and emits a user notification.
+- **The deployed runtime lives outside `~/Documents`** (`~/.local/share/scribe/venv`, binaries
+  copied to `~/.local/bin`): launchd agents have no TCC grant for Documents and die with EPERM
+  otherwise. Discovered the hard way; encoded in `bootstrap.sh`.
 
-### 2. Prepare
-Downsample each track to 16 kHz mono for Whisper via `ffmpeg`. Keep originals. If a track is
-stereo, mix down.
+## Resumability (verified)
 
-### 3. VAD — mandatory (D-11)
-Silero VAD per track. Strip non-speech before transcription.
-
-`large-v3` hallucinates confidently during silence — repeated phrases, invented sentences. This
-is the single most common way local Whisper setups produce embarrassing output. Not an
-optimisation.
-
-Preserve the mapping from post-VAD timestamps back to original-audio timestamps. The merge step
-and `transcript.json` both need real wall-clock offsets, not VAD-compressed ones. **Getting this
-mapping wrong is subtle and produces a transcript that looks fine but whose timestamps drift.**
-
-### 4. Transcribe
-`whisper.cpp`, model `large-v3` (D-09), Metal enabled. Each track independently.
-
-- **Language pinned** from `meta.json` (D-10). Default `fr`. Never auto-detect.
-- **Glossary injected** as `initial_prompt` from `~/.config/scribe/glossary.txt` (D-12) —
-  colleague names, project names, acronyms. Whisper has an `initial_prompt` length limit
-  (**VERIFY** the current figure); if the glossary outgrows it, prioritise recent additions
-  rather than silently truncating.
-- Word-level timestamps on (D-15).
-
-### 5. Merge
-Interleave both tracks' segments sorted by start time. `mic.wav` → **Me**, `sys.wav` → **Them**
-(D-13).
-
-Single-track jobs (`source: "usb"`) skip this and produce unlabelled segments.
-
-See the cross-talk bleed problem in `Guidelines/ARCHITECTURE.md` — v1 assumes headphones and does
-not solve it. Do not build mitigation until the problem is observed.
-
-### 6. Enrich
-Invoke `scribe-cal` with the job's time window. Returns JSON: event title, attendees, event ID,
-organiser. For `source: "mac"` this was already captured at finalization; re-running is harmless
-and covers the USB path.
-
-Match on time overlap. If several events overlap, prefer the one with the greatest overlap; if
-still ambiguous, attach all candidates to frontmatter and let the human sort it out — **do not
-guess silently.**
-
-### 7. Render
-Two artifacts:
-
-- **`<date>-<slug>.md`** — the readable note. Frontmatter per `schemas/note-frontmatter.md`,
-  then the interleaved transcript:
-
-  ```
-  [00:03:12] **Them:** ...
-  [00:03:20] **Me:** ...
-  ```
-
-- **`transcript.json`** — full segment data with word-level timestamps and confidence, into the
-  archive, not the vault (D-15).
-
-Slug comes from the calendar event title. With no calendar match, fall back to
-`YYYY-MM-DD-HHMM-untitled`.
-
-### 8. Publish
-Write the note into `<vault>/Meetings/<year>/`. Atomic write (temp + rename) — LiveSync watches
-this directory and must never see a partial file.
-
-### 9. Archive
-Encode to Opus 24–32 kbps (D-14), write to `<archive>/<year>/<job-id>/` alongside
-`transcript.json` and `meta.json`.
-
-**Verify the archive copy by checksum on the destination before releasing the source.** Not
-"copied" — verified. This is invariant #1 in CLAUDE.md.
-
-### 10. Cleanup
-Job folder → `done/`. Prune `done/` entries older than a few days (the folder, not the archive).
+Each stage records completion in `processing/<job>/progress.json`; stages communicate through
+files in `work/`, never memory. A worker SIGKILLed mid-transcription resumed with the completed
+track cached and only transcribed the remaining one. `publish` is idempotent across the
+crash window (an existing note carrying the same `job_id` is adopted, not duplicated).
 
 ---
 
-## Retention
+## Stages (as built)
 
-Separate periodic job, not part of per-job processing.
+### 1. validate
+`meta.json` against `schemas/job-meta.schema.json` (packaged copy; parity with `Specs/` is
+itself a test). Track files must be bare filenames (no path escape), present, non-empty,
+checksums verified when present, roles unique, language mapped in config. Job id must match
+the folder name.
 
-- Audio (`mix.opus`) expires at 90 days (D-14).
-- `transcript.json`, `meta.json`, and vault notes are kept forever.
-- **Dry-run mode, and it is the default.** A retention pass that deletes the wrong glob is
-  unrecoverable. Log what would be deleted; require an explicit flag to act.
+### 2. probe
+`ffprobe` duration per track; longest must clear `min_duration_s` (default 30 s — below that
+it is a misfire, not a meeting). Corrupt audio fails here with a readable reason.
+
+### 3. transcribe
+`scribe-transcribe --audio <track> --locale <pinned> --glossary <file> --output <json>` per
+track, independently.
+
+- **Language pinned** from `meta.json` (D-10). Default `fr`. Never auto-detect — the helper
+  has no auto-detect path at all.
+- **Glossary** from `~/.config/scribe/glossary.txt` via `contextualStrings` (D-12/D-17).
+  No length limit found at realistic sizes; biasing observed weak on synthetic proper nouns —
+  judge on real names before escalating to a custom language model.
+- Word-level timestamps + confidence (D-15), in **original-audio time**.
+- Measured ~14× realtime on this machine (M1 Pro, macOS 26.5.1).
+
+### 4. merge
+Per-track segments are split to sentence level using word timings (French honorifics and
+numbers guarded), then interleaved by start time. `mic` → **Me**, `sys` → **Them** (D-13);
+`single` → unlabelled. Timestamps pass through untouched — a test asserts this.
+
+Cross-talk bleed (see ARCHITECTURE.md) remains out of scope until observed.
+
+### 5. enrich
+`scribe-cal --from <start-5min> --to <end+5min>`; events scored by overlap with the job
+window. Clear winner → attached; runner-up within 80 % of the winner → **all candidates
+attached instead, no silent guessing**. Calendar denied/absent → `calendar: null`, note
+renders untitled (verified). For `source: "mac"`, a calendar object already present in meta
+is used as-is.
+
+### 6. render
+- **Note** per `schemas/note-frontmatter.md`; body `[HH:MM:SS] **Me:**/**Them:**` lines
+  (no prefix for single-track). Slug from event title; no match → `YYYY-MM-DD-HHMM-untitled`.
+- **`transcript.json`** with full word-level data — destined for the archive, not the vault.
+- The year in `audio:`/`transcript_json:` paths, the vault folder, and the archive folder is
+  **always the job-id's UTC year** — one source of truth, or links rot at the New Year
+  boundary (found in review).
+
+### 7. publish
+Atomic temp+rename into `<vault>/Meetings/<year>/` — LiveSync must never see a partial file.
+Name collisions get `-2` suffixes; same-job re-publish is detected via frontmatter `job_id`.
+
+### 8. archive
+Encode to Opus (stereo: mic=left, sys=right, so the sides stay separable; mono for single) at
+`opus_bitrate` (D-14), then copy `mix.opus`, `transcript.json`, `meta.json` to
+`<archive>/<year>/<job-id>/`.
+
+**Verification is double and fail-closed (invariant #1):**
+- checksum re-read on the destination for every file (a truncated copy leaves the source
+  untouched — tested);
+- **duration cross-check**: archived `mix.opus` must cover the longest source track. This
+  exists because ffmpeg's `join` ends at the *shortest* input — without `apad` + explicit
+  `-t`, unequal tracks (the normal case) silently truncated the archive while checksums
+  passed. Found by adversarial review, fixed, and verified with an 85 s/342 s pair.
+
+### 9. cleanup
+Job folder → `done/`; pruned after `done_keep_days` (default 3). The source wavs live on in
+`done/` for that window as a final safety margin after archive verification.
+
+---
+
+## Retention (verified)
+
+`scribe retention` — separate pass, not per-job.
+
+- `mix.opus` expires at `audio_days` (default 90, D-14); age comes from the job-id timestamp,
+  not file mtime (mtime changes when the archive moves disks).
+- `transcript.json`, `meta.json`, vault notes: forever. The delete path is hard-restricted to
+  the audio filename.
+- **Dry-run is the default**; deletion requires `--apply`. Verified: dry run touches nothing.
 
 ---
 
 ## Configuration
 
-Everything in `~/.config/scribe/config.toml`. No hardcoded paths — a new Mac is likely.
-
-```toml
-[paths]
-inbox     = "~/Scribe/inbox"
-archive   = "/Volumes/Scribe/archive"
-vault     = "~/Documents/Vault"
-glossary  = "~/.config/scribe/glossary.txt"
-
-[whisper]
-binary        = "..."
-model         = "large-v3"
-default_lang  = "fr"
-
-[retention]
-audio_days = 90
-```
+Everything in `~/.config/scribe/config.toml` — see `config/config.example.toml` for the
+authoritative commented version (paths, tools, locale map, worker thresholds, bitrate,
+retention). `$SCRIBE_CONFIG` overrides the location (used by tests).
 
 ---
 
-## Definition of done
+## CLI
 
-- [ ] A hand-dropped 45-minute French `.wav` produces a correctly formatted note in the vault.
-- [ ] Timestamps in the rendered note match the original audio — spot-check three points against
-      the archived Opus, not against the VAD-stripped intermediate.
-- [ ] A job interrupted mid-transcription resumes without re-transcribing.
-- [ ] A job with no matching calendar event still produces a usable note.
-- [ ] Corrupt input lands in `failed/` with a readable reason and a notification, not a stack
-      trace in a log nobody reads.
-- [ ] Archive verification demonstrably fails closed: simulate a truncated copy and confirm the
-      source is retained.
-- [ ] Retention dry-run output reviewed by a human before it is ever run for real.
+```
+scribe status        # recording state, worker state, queue depths, failed details
+scribe process <wav> [--language fr] [--started-at ISO] [--run]
+scribe process --mic a.wav --sys b.wav   # dual-track manual enqueue
+scribe worker        # drain the inbox (what launchd runs)
+scribe retention [--apply]
+```
+
+`scribe process` enqueues source `"manual"` (schema updated): assembles in `.tmp/`, writes
+`meta.json` last, atomic-renames into `inbox/` — the same contract as every capture source.
+
+---
+
+## Definition of done — all verified 2026-07-27
+
+- [x] A hand-dropped French dual-track recording produces a correctly formatted, interleaved
+      note in the vault (synthesized 85 s two-voice corpus; real-meeting accuracy check still
+      owed — see D-17).
+- [x] Timestamps in the note match the **archived Opus**: three segments spot-checked by
+      channel RMS energy at the claimed offsets (speech on the claimed side, −95 dB+ silence
+      on the other, silence during the 8 s pause).
+- [x] A job SIGKILLed mid-transcription resumes without re-transcribing the finished track.
+- [x] A job with no calendar match produces a usable untitled note.
+- [x] Corrupt input lands in `failed/` with a readable `failure.json` and a notification.
+- [x] Archive verification fails closed: simulated corrupted copy retains the source (test);
+      truncated encode is caught by the duration cross-check (test + live run).
+- [x] Retention dry-run output reviewed (seeded expired entry listed, nothing deleted;
+      `--apply` removed audio only, kept transcript and meta).

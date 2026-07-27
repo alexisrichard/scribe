@@ -26,6 +26,16 @@ tags: [meeting]
 ---
 ```
 
+When several calendar events overlap the recording near-equally, the pipeline does not guess:
+`title`, `calendar_event`, `attendees`, and `organiser` are omitted and the candidates are
+attached for the human to resolve:
+
+```yaml
+calendar_candidates:
+  - "Weekly sync"
+  - "Point projet"
+```
+
 ## Notes on individual fields
 
 - **`title`** comes from the matched calendar event. With no match, the note is titled

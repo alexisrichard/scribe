@@ -18,7 +18,8 @@
       "description": "ISO8601 UTC start plus a short random suffix, e.g. 2026-08-14T093012Z-a1b2c3"
     },
     "source": {
-      "enum": ["mac", "usb"]
+      "enum": ["mac", "usb", "manual"],
+      "description": "manual = hand-enqueued via `scribe process`; treated like usb (no daemon fields) but with an exact clock."
     },
     "started_at": { "type": "string", "format": "date-time" },
     "ended_at": { "type": "string", "format": "date-time" },

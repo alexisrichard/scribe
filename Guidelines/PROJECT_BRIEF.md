@@ -44,25 +44,37 @@ full `large-v3` over `large-v3-turbo`.
 
 ## Current state
 
-**As of 2026-07-27: design locked, nothing built.**
+**As of 2026-07-27 (evening): Phase 1 built, deployed, and verified. Phases 0, 2, 3 not started.**
 
-This repository currently contains specifications only. No code has been written. The next
-session should start with Phase 0 (see `ROADMAP.md`) — vault and sync — because it is the lowest
-risk, unblocks daily note-taking immediately, and is useful even if the capture daemon slips.
+- **Pipeline worker is live**: launchd agent `com.alexisrichard.scribe.worker` watches
+  `~/Scribe/inbox/`, 51 unit tests green, every Definition-of-Done item in
+  `Specs/02-pipeline-worker.md` demonstrated on real runs (including crash-resume, fail-closed
+  archive verification, and a truncation bug found by adversarial review and fixed).
+- **Engine decision changed**: Apple SpeechAnalyzer instead of whisper.cpp — see **D-17**
+  (supersedes D-09; no VAD stage, no downsample). Verified ~14× realtime, French, word
+  timestamps. **Open**: French accuracy on *real* meetings not yet judged; glossary biasing
+  observed weak on synthetic names.
+- **Helpers built**: `scribe-transcribe` (SpeechAnalyzer CLI) and `scribe-cal` (EventKit CLI),
+  both in `swift/`. `bootstrap.sh` reproduces the whole stack on a fresh Mac.
+- **Two deployment gotchas encoded in bootstrap.sh** (don't undo): runtime installs outside
+  `~/Documents` (launchd + TCC), and the project wheel is force-reinstalled (uv caches by
+  version).
+- One demo job end-to-end in `~/Scribe/done/`, its note in `~/Documents/Vault/Meetings/2026/`.
 
-The highest-uncertainty item in the whole project is the Core Audio process tap API. Nothing in
-`Specs/01-capture-daemon.md` has been verified against macOS 26.5.1 yet.
+Next: **Phase 0 (vault + sync)** needs Alexis present (VPS access, passphrases, iPhone). Then
+Phase 2, the capture daemon — still the highest-uncertainty component; nothing in
+`Specs/01-capture-daemon.md` verified against macOS 26.5.1 yet.
 
 ## Key commands
 
-_None yet — populate as components land._
-
-Expected shape once built:
-
 ```bash
-scribe status          # daemon state, queue depth, last job
-scribe process <path>  # manually enqueue an audio file
-scribe retention       # run the audio expiry pass
+scribe status                      # recording state, queue depths, failures
+scribe process <wav> [--run]       # manually enqueue (also --mic X --sys Y)
+scribe worker                      # drain the inbox (launchd runs this)
+scribe retention [--apply]         # audio expiry; dry-run by default
+./bootstrap.sh                     # full stack from a fresh checkout
+python3 scripts/make_test_audio.py <dir>   # synthetic French test corpus
+cd pipeline && uv run pytest       # unit tests
 ```
 
 ## Consent
