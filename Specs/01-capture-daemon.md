@@ -1,0 +1,188 @@
+# Spec 01 — Capture daemon
+
+**Status:** not started. **Risk: highest in the project.**
+**Phase:** 2 (see ROADMAP.md)
+
+A Swift menu bar app that detects meetings, records two synchronized audio tracks, and emits a
+job folder. It does nothing else. It does not transcribe, summarize, or store notes.
+
+---
+
+## Read this first
+
+Every Core Audio detail below is written from general knowledge and is marked **VERIFY**. None of
+it has been confirmed against macOS 26.5.1 on this machine. Confirm the API surface before
+building on it, and **update this spec with what you find, including negative results.**
+
+Prior art worth reading before writing a line:
+- **Hyprnote** — open source (Rust/Tauri), solved exactly this problem in public.
+- **AudioCap** — a focused open-source process-tap example.
+- Apple's AudioTap sample code — thin, but authoritative on the API shape.
+
+---
+
+## Bundle and signing — do this before any capture code
+
+Per D-16:
+
+- Ship as an `.app` bundle with `LSUIElement = true` (menu bar only, no Dock icon).
+- **Fix the bundle identifier now and never change it.** Suggested: `com.alexisrichard.scribe`.
+- Obtain a signing identity (a free Apple developer account is sufficient for local use) and sign
+  consistently. TCC grants key on bundle ID *plus* code signature — a changed signature silently
+  drops permissions, and the resulting failures look like API bugs.
+- `Info.plist` needs `NSMicrophoneUsageDescription` and a calendar usage string if the daemon
+  invokes `scribe-cal` in-process. **VERIFY** whether macOS 26 requires an additional usage
+  string for audio capture via process taps.
+
+Expected TCC prompts: microphone, audio capture, and calendar. Grant them deliberately and note
+in the README exactly which ones appeared — future-you on a new Mac will need that list.
+
+---
+
+## Trigger
+
+Per D-08: **start when an allowlisted app acquires the microphone.** Not on output.
+
+### Detection
+
+macOS 14.2+ exposes audio process objects through the Core Audio HAL. **VERIFY** all of these
+against macOS 26.5.1:
+
+- `kAudioHardwarePropertyProcessObjectList` — enumerate audio processes
+- `kAudioProcessPropertyBundleID` — identify them
+- `kAudioProcessPropertyIsRunningInput` — the signal we care about
+- `kAudioProcessPropertyIsRunningOutput` — used to pick the tap target
+
+Register a property listener for changes rather than polling. If listener notifications turn out
+to be unreliable, fall back to polling at ~2 s — but measure before assuming.
+
+### Allowlist
+
+Bundle IDs, in config, user-editable. **VERIFY each — several have changed across versions:**
+
+| App | Bundle ID (verify) |
+|---|---|
+| Zoom | `us.zoom.xos` |
+| Microsoft Teams | `com.microsoft.teams2` (new) / `com.microsoft.teams` (classic) |
+| Google Chrome | `com.google.Chrome` |
+| Safari | `com.apple.Safari` |
+| Slack | `com.tinyspeck.slackmacgap` |
+| Webex | `Cisco-Systems.Spark` |
+| FaceTime | `com.apple.FaceTime` |
+
+Also maintain a **blocklist** that wins over the allowlist, for apps that should never trigger a
+recording regardless.
+
+### Debounce — both edges
+
+- **Start:** require ~10 s of sustained mic use before committing to a job. Kills mic tests,
+  Slack huddle previews, and "can you hear me" false starts.
+- **Stop:** require ~30 s of released mic before finalizing. Survives a mid-call device switch
+  (AirPods connecting) without splitting one meeting into three jobs.
+
+Both values belong in config.
+
+### The muted-participant case — verify this early
+
+Zoom and Teams mute in software and normally hold the input device open, so a meeting where you
+never speak should still register as `IsRunningInput`. **This is an assumption and it is a silent
+failure mode** — you would only discover it by losing a meeting you sat quietly through. Test it
+deliberately: join a call, stay muted the entire time, confirm a job is produced.
+
+---
+
+## Capture
+
+### What to tap
+
+The triggering app determines the tap target. Zoom triggers → tap Zoom's output. Chrome triggers
+→ tap Chrome's output. Unrelated system audio is never captured — this is the main thing a
+BlackHole setup gets wrong.
+
+### Mechanism
+
+**VERIFY the whole of this section.**
+
+1. Create a process tap for the target process: `CATapDescription` (there is an initializer
+   along the lines of `init(stereoMixdownOfProcesses:)`) passed to `AudioHardwareCreateProcessTap`.
+2. Create an **aggregate device** combining that tap and the current default input device —
+   `AudioHardwareCreateAggregateDevice`, with the tap referenced via the aggregate's tap list key
+   (`kAudioAggregateDeviceTapListKey` or equivalent).
+3. Install a single `AudioDeviceIOProc` on the aggregate. One callback delivers both streams,
+   sample-synchronized.
+4. Write each stream to its own file via `AVAudioFile` / `ExtAudioFile`.
+
+**The aggregate-device approach is the point.** Two independently-started recordings drift, and
+the merge step (Spec 02) interleaves segments by timestamp — drift there means the transcript
+attributes speech to the wrong side. Sample alignment is a correctness requirement, not a nicety.
+
+### Format
+
+- 48 kHz, both tracks. Do **not** record at 16 kHz — the pipeline downsamples for Whisper and the
+  originals go to the archive.
+- Mono per track is sufficient. If the tap only yields stereo, keep stereo and let the pipeline
+  mix down.
+- Write incrementally to disk. Never buffer a whole meeting in RAM — 16 GB machine, and a crash
+  at minute 55 must not lose the meeting.
+
+---
+
+## Edge cases that will actually bite
+
+These are the second weekend of work. Budget for them.
+
+- **Default input device changes mid-recording** (AirPods connect/disconnect). The aggregate
+  device's input member is now stale. Decide: rebuild the aggregate and continue the same job, or
+  split. Prefer continue.
+- **Sample-rate mismatch** between the tap and the mic. The aggregate device should reconcile,
+  but verify rather than trust.
+- **The tapped app quits mid-meeting.** Finalize the job cleanly; do not leave a zero-byte file.
+- **Sleep / wake.** A closed lid mid-meeting must not corrupt the in-progress files.
+- **Disk full.** Detect early and stop with a clear notification rather than writing garbage.
+- **Daemon crash mid-recording.** Files written incrementally should still be a valid job — on
+  next launch, detect an orphaned in-progress folder and finalize it into `inbox/`.
+
+---
+
+## User interface
+
+Deliberately minimal. Three requirements:
+
+1. **An unambiguous recording indicator in the menu bar.** Per the consent posture in
+   PROJECT_BRIEF, knowing whether you are recording must never require thinking. Distinct icon,
+   not a subtle colour shift.
+2. **A global hotkey for stop-and-discard.** Panic button. Stops immediately and deletes the
+   in-progress files without producing a job.
+3. **Manual start/stop**, for meetings the trigger misses and for in-person conversations at the
+   desk.
+
+Nothing else. No preferences window in v1 — config is a TOML file.
+
+---
+
+## Output
+
+Writes a job folder per `Guidelines/ARCHITECTURE.md`. Critically:
+
+- Assemble in a temp directory, then `rename()` into `inbox/` atomically.
+- Write `meta.json` **last** — its presence is the completion signal.
+- Populate `trigger_app`, `bundle_id`, `started_at`, `ended_at`, `source: "mac"`,
+  `schema_version`.
+- Invoke `scribe-cal` at finalization to attach calendar context while the time window is known
+  precisely.
+
+---
+
+## Definition of done
+
+Not "it compiles" and not "it produced a file." All of:
+
+- [ ] A real Zoom call produces a job folder with both tracks present and non-empty.
+- [ ] The two tracks are sample-aligned — verify by clapping once and confirming the transient
+      lands at the same offset in both files.
+- [ ] A meeting spent entirely muted still produces a job.
+- [ ] Connecting AirPods mid-call does not split or corrupt the recording.
+- [ ] Playing Spotify during a call does not appear in `sys.wav`.
+- [ ] The panic hotkey leaves no residue in `inbox/`.
+- [ ] Killing the daemon mid-recording leaves a recoverable job.
+- [ ] This spec has been updated: every **VERIFY** either confirmed or corrected.

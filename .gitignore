@@ -1,0 +1,28 @@
+# Never commit audio or transcripts — meeting content does not belong in the repo
+*.wav
+*.opus
+*.mp3
+*.m4a
+transcript.json
+inbox/
+processing/
+done/
+failed/
+archive/
+
+# Secrets and machine-local config
+config.toml
+*.pem
+*.key
+.env
+
+# Build artifacts
+.build/
+DerivedData/
+*.xcuserstate
+__pycache__/
+.venv/
+venv/
+
+# macOS
+.DS_Store
