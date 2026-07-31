@@ -30,7 +30,11 @@
 	<string>__HOME__/.local/state/scribe/launchd.out.log</string>
 	<key>StandardErrorPath</key>
 	<string>__HOME__/.local/state/scribe/launchd.err.log</string>
+	<!-- Interactive = run at full speed on performance cores. Both Background and
+	     Adaptive kept CPU-bound work on efficiency cores (measured 4-6x slower
+	     diarization). The no-contention-with-live-meetings invariant is enforced
+	     by the recording-state gate, not by CPU throttling. -->
 	<key>ProcessType</key>
-	<string>Background</string>
+	<string>Interactive</string>
 </dict>
 </plist>

@@ -69,6 +69,15 @@ track, independently.
 - Word-level timestamps + confidence (D-15), in **original-audio time**.
 - Measured ~14× realtime on this machine (M1 Pro, macOS 26.5.1).
 
+### 3b. diarize (D-20)
+Single-track jobs only (dual-track roles are ground truth). sherpa-onnx: pyannote
+segmentation 3.0 + titanet embeddings (config-pinned — the eres2net alternative collapsed
+both voices into one cluster on real phone audio). Neutral `S1`/`S2` labels in
+first-appearance order; treatment maps them to people. **Fail-open**: any failure logs a
+warning and the transcript stays unlabelled. ~0.08x realtime on P-cores; requires
+`ProcessType: Interactive` in the launchd plist — Background/Adaptive pin the work onto
+E-cores (measured 4–6x slower).
+
 ### 4. merge
 Per-track segments are split to sentence level using word timings (French honorifics and
 numbers guarded), then interleaved by start time. `mic` → **Me**, `sys` → **Them** (D-13);
@@ -140,7 +149,9 @@ retention). `$SCRIBE_CONFIG` overrides the location (used by tests).
 
 ```
 scribe status        # recording state, worker state, queue depths, failed details
-scribe process <wav> [--language fr] [--started-at ISO] [--run]
+scribe process <wav> [--language fr] [--started-at ISO] [--speakers N] [--run]
+                     # --language omitted = measured detection with a confidence floor
+                     #   (pooled 40s windows, engine word-confidence, refuses if unclear)
 scribe process --mic a.wav --sys b.wav   # dual-track manual enqueue
 scribe worker        # drain the inbox (what launchd runs)
 scribe retention [--apply]
