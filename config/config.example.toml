@@ -6,6 +6,7 @@ jobs_root = "~/Scribe"                     # inbox/ processing/ done/ failed/ li
 archive   = "~/Scribe/archive"             # point at an external SSD when one exists (D-14)
 vault     = "~/Documents/Vault/Neverhack"  # the NeverHack Obsidian vault
 glossary  = "~/.config/scribe/glossary.txt"
+vault_transcripts_subdir = "_scribe/transcripts"  # raw transcripts, buried (D-19); LLM notes are the visible layer
 state_dir = "~/.local/state/scribe"
 
 [tools]

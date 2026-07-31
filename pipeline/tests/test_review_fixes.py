@@ -82,7 +82,7 @@ class TestPublishIdempotency:
         first = publish(cfg, job)
         second = publish(cfg, job)  # simulated resume
         assert first == second
-        year_dir = cfg.vault / "Meetings" / job.id[:4]
+        year_dir = cfg.vault / cfg.vault_transcripts_subdir / job.id[:4]
         assert len(list(year_dir.iterdir())) == 1
 
     def test_different_job_same_name_still_suffixname(self, cfg):
@@ -118,7 +118,7 @@ class TestYearConsistency:
         (job.work / "note.md").write_text("x", encoding="utf-8")
         job.mark_stage("render", note_name="2027-01-01-0030-untitled.md")
         result = publish(cfg, job)
-        assert result["vault_path"].startswith("Meetings/2026/")
+        assert result["vault_path"].startswith("_scribe/transcripts/2026/")
 
 
 class TestSmallFixes:

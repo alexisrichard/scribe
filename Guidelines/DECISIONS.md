@@ -239,3 +239,30 @@ mechanism, so correction, where wanted, happens downstream.
 future engine or custom LM), but it is not load-bearing for accuracy today.
 **Revisit** once the employer's data-handling policy is known — it may narrow what "may go to
 Claude" covers for work meetings.
+
+---
+
+### D-19 — Two-layer vault: buried verbatim transcripts, LLM-treated notes as the visible layer (2026-07-31)
+
+Alexis's call after reading the first real transcripts: the analyzed note is what he works
+with; the raw transcript is reference material.
+
+**What:** the pipeline publishes raw transcripts to `<vault>/_scribe/transcripts/<year>/`
+(config: `[paths] vault_transcripts_subdir`). The visible vault layer — meeting notes,
+`People/`, `Projects/` — is produced by *treatment*: Claude, session-based (no automation,
+no pipeline stage), following the spec at `<vault>/_scribe/treatment.md`. Treatment may
+create/update People and Project notes (append-only style). Speaker attribution is inferred
+from a People "pool" (aliases, garble variants, content cues) with an explicit
+`attribution_confidence` field.
+
+**Why session-based:** per-meeting discretion (D-18), no surprise API costs, and the
+treatment quality benefits from full-vault context that a headless prompt would lack.
+Revisit automation once the template stabilizes.
+
+**Boundaries preserved:** the pipeline stays LLM-free (D-05); raw transcripts are never
+modified; audio references still expire per D-14.
+
+**Scope note:** scribe is general-purpose — NeverHack is its first consumer, not its
+definition. Treatment specs are per-vault (`_scribe/treatment.md` in each), so other life
+domains can adopt the same pipeline with different treatment rules. The single `vault` path
+in config is the current limitation; multi-vault routing is future work if needed.

@@ -33,6 +33,12 @@ class Config:
     tool_ffprobe: str
 
     default_language: str
+
+    # Where raw transcripts land inside the vault. Deliberately "buried"
+    # (D-19): the visible vault layer is the LLM-treated notes; the verbatim
+    # transcript remains the faithful record underneath.
+    vault_transcripts_subdir: str = "_scribe/transcripts"
+
     locales: dict[str, str] = field(default_factory=dict)
 
     min_duration_s: float = 30.0
@@ -130,6 +136,7 @@ def load(path: Path | None = None) -> Config:
         vault=required_path("vault"),
         glossary=required_path("glossary"),
         state_dir=_expand(paths.get("state_dir", "~/.local/state/scribe")),
+        vault_transcripts_subdir=paths.get("vault_transcripts_subdir", "_scribe/transcripts"),
         tool_transcribe=tools.get("transcribe", "scribe-transcribe"),
         tool_cal=tools.get("cal", "scribe-cal"),
         tool_ffmpeg=tools.get("ffmpeg", "ffmpeg"),

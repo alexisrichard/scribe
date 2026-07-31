@@ -303,7 +303,7 @@ def publish(cfg: Config, job: Job) -> dict:
     note_name = (job.stage_result("render") or {})["note_name"]
     note_text = (job.work / "note.md").read_text(encoding="utf-8")
 
-    target_dir = cfg.vault / "Meetings" / year
+    target_dir = cfg.vault / cfg.vault_transcripts_subdir / year
     target_dir.mkdir(parents=True, exist_ok=True)
 
     target = target_dir / note_name

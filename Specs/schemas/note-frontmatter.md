@@ -1,5 +1,9 @@
 # Note frontmatter schema
 
+> Scope: this is the **raw transcript** note the pipeline renders into
+> `_scribe/transcripts/` (D-19). The LLM-treated notes that form the vault's visible layer
+> follow the per-vault template in `<vault>/_scribe/treatment.md`, not this schema.
+
 Every meeting note written into the vault carries this frontmatter. Keep it stable — Obsidian
 Dataview queries and any future tooling will depend on the field names.
 

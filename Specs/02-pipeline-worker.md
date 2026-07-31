@@ -92,7 +92,9 @@ is used as-is.
   boundary (found in review).
 
 ### 7. publish
-Atomic temp+rename into `<vault>/Meetings/<year>/` — LiveSync must never see a partial file.
+Atomic temp+rename into `<vault>/<vault_transcripts_subdir>/<year>/` (default
+`_scribe/transcripts` — raw transcripts are deliberately buried per D-19; the visible vault
+layer is LLM-treated notes). LiveSync must never see a partial file.
 Name collisions get `-2` suffixes; same-job re-publish is detected via frontmatter `job_id`.
 
 ### 8. archive
