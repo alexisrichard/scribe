@@ -2,8 +2,8 @@
 
 ## Overview
 
-A fully self-hosted meeting capture and transcription stack, built ahead of a new job starting
-August 2026. Two capture sources feed one processing pipeline that produces markdown transcripts
+A fully self-hosted meeting capture and transcription stack, built ahead of a new job
+starting 2026-09-07 (NeverHack). Two capture sources feed one processing pipeline that produces markdown transcripts
 in an Obsidian vault synced between Mac and iPhone via a self-hosted CouchDB on a Hetzner VPS.
 
 **Constraints that drive every decision:**

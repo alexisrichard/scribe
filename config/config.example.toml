@@ -4,7 +4,7 @@
 [paths]
 jobs_root = "~/Scribe"                     # inbox/ processing/ done/ failed/ live under here
 archive   = "~/Scribe/archive"             # point at an external SSD when one exists (D-14)
-vault     = "~/Documents/Vault"            # becomes the Obsidian vault in Phase 0
+vault     = "~/Documents/Vault/Neverhack"  # the NeverHack Obsidian vault
 glossary  = "~/.config/scribe/glossary.txt"
 state_dir = "~/.local/state/scribe"
 
