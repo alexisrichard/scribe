@@ -218,3 +218,24 @@ unchanged), word-level timestamps + confidence via `audioTimeRange` /
 **Escape hatch:** stage 4 is one function behind the job contract. A whisper.cpp path (with
 its mandatory VAD, per D-11) can be added as a config-selectable engine without touching
 anything else. Nothing downstream knows which engine ran.
+
+---
+
+### D-18 — Downstream treatment constraint relaxed: transcript text may go to Claude (2026-07-31)
+
+Alexis's call after the first real meetings. The pipeline itself stays LLM-free (D-05 stands:
+the vault transcript is a faithful, verbatim record and no pipeline stage rewrites it). But
+**downstream treatment of notes — recaps, cleanup, analysis — is Alexis's own workflow, is done
+with Claude by default, and sending transcript *text* to the Claude API is accepted.** Audio
+never leaves the Mac (unchanged). Per-meeting discretion: specific sensitive meetings can be
+excluded from any cloud treatment.
+
+**Evidence that motivated it:** glossary/contextualStrings biasing measured ineffective on real
+audio (A/B on identical clips, byte-identical output with and without glossary) — the
+proper-noun error class cannot be fixed at transcription time with this engine's cheap
+mechanism, so correction, where wanted, happens downstream.
+
+**Consequence for D-17:** the glossary file stays (it documents org vocabulary and feeds any
+future engine or custom LM), but it is not load-bearing for accuracy today.
+**Revisit** once the employer's data-handling policy is known — it may narrow what "may go to
+Claude" covers for work meetings.
