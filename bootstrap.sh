@@ -78,6 +78,21 @@ mkdir -p "$JOBS_ROOT"/{inbox,processing,done,failed,.tmp} "$ARCHIVE_DIR"
 step "speech model (French)"
 "$BIN_DIR/scribe-transcribe" --prepare --locale fr-FR
 
+step "diarization models"
+MODELS_DIR="$RUNTIME/models"
+mkdir -p "$MODELS_DIR"
+if [[ ! -f "$MODELS_DIR/sherpa-onnx-pyannote-segmentation-3-0/model.onnx" ]]; then
+    curl -sL https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2 | tar xj -C "$MODELS_DIR"
+fi
+if [[ ! -f "$MODELS_DIR/nemo_en_titanet_small.onnx" ]]; then
+    curl -sL -o "$MODELS_DIR/nemo_en_titanet_small.onnx" https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx
+fi
+# sherpa-onnx wheels link libonnxruntime dynamically but don't bundle it; the
+# onnxruntime package has it. Link it where sherpa's rpath looks.
+SHERPA_LIB=$("$RUNTIME/venv/bin/python" -c "import importlib.util, pathlib; print(pathlib.Path(importlib.util.find_spec('sherpa_onnx').origin).parent / 'lib')")
+ORT_DYLIB=$(ls "$RUNTIME"/venv/lib/python*/site-packages/onnxruntime/capi/libonnxruntime.*.dylib | head -1)
+ln -sf "$ORT_DYLIB" "$SHERPA_LIB/"
+
 step "launchd agent"
 sed -e "s|__SCRIBE_BIN__|$BIN_DIR/scribe|g" \
     -e "s|__JOBS_ROOT__|$JOBS_ROOT|g" \

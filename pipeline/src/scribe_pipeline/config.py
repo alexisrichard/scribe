@@ -46,6 +46,13 @@ class Config:
     recording_state_ttl_s: int = 300
     calendar_slack_s: int = 300
 
+    diarize_enabled: bool = True
+    diarize_num_speakers: int = 2
+    diarize_models_dir: Path = Path("~/.local/share/scribe/models").expanduser()
+    # titanet separates phone room-audio voices; the eres2net alternative
+    # collapsed to one cluster on the same recordings. Measured, not assumed.
+    diarize_embedding_model: str = "nemo_en_titanet_small.onnx"
+
     opus_bitrate: str = "32k"
     retention_audio_days: int = 90
 
@@ -124,6 +131,7 @@ def load(path: Path | None = None) -> Config:
     worker = section("worker")
     archive = section("archive")
     retention = section("retention")
+    diarize = section("diarize")
 
     def required_path(key: str) -> Path:
         if key not in paths:
@@ -149,4 +157,8 @@ def load(path: Path | None = None) -> Config:
         calendar_slack_s=int(worker.get("calendar_slack_s", 300)),
         opus_bitrate=str(archive.get("opus_bitrate", "32k")),
         retention_audio_days=int(retention.get("audio_days", 90)),
+        diarize_enabled=bool(diarize.get("enabled", True)),
+        diarize_num_speakers=int(diarize.get("num_speakers", 2)),
+        diarize_models_dir=_expand(diarize.get("models_dir", "~/.local/share/scribe/models")),
+        diarize_embedding_model=str(diarize.get("embedding_model", "nemo_en_titanet_small.onnx")),
     )

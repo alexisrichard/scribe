@@ -23,6 +23,7 @@ def enqueue(
     sys_track: Path | None = None,
     language: str | None = None,
     started_at: datetime | None = None,
+    num_speakers: int | None = None,
 ) -> str:
     """Returns the new job id. Either `single`, or both `mic` and `sys_track`."""
     if single and (mic or sys_track):
@@ -32,10 +33,6 @@ def enqueue(
     if not single and not mic:
         raise ValueError("no audio given")
 
-    language = language or cfg.default_language
-    if language not in cfg.locales:
-        raise ValueError(f"language '{language}' has no locale mapping in config")
-
     sources = (
         [(single, "audio.wav", "single")] if single
         else [(mic, "mic.wav", "mic"), (sys_track, "sys.wav", "sys")]
@@ -44,12 +41,27 @@ def enqueue(
         if not path.exists():
             raise FileNotFoundError(path)
 
+    language_source = "user"
+    if language is None:
+        # Measured detection with a confidence floor (D-20). Raises rather than
+        # guessing; transcription downstream still runs fully pinned (D-10).
+        from .language import detect_language
+        language, _scores = detect_language(cfg, sources[0][0])
+        language_source = "detected"
+    if language not in cfg.locales:
+        raise ValueError(f"language '{language}' has no locale mapping in config")
+
     longest = max(ffprobe_duration_s(cfg.tool_ffprobe, p) for p, _, _ in sources)
 
     if started_at is None:
-        # Best guess for a hand-dropped file: it was recorded ending at its mtime.
+        # Best guess for a hand-dropped file: it was recorded ending at its
+        # mtime. Phone exports carry export-time, not recording-time — declare
+        # the provenance so treatment knows the date is suspect.
         mtime = min(p.stat().st_mtime for p, _, _ in sources)
         started_at = datetime.fromtimestamp(mtime, tz=timezone.utc) - timedelta(seconds=longest)
+        time_source = "derived-from-mtime"
+    else:
+        time_source = "user"
     ended_at = started_at + timedelta(seconds=longest)
 
     job_id = new_job_id(started_at)
@@ -71,8 +83,11 @@ def enqueue(
         "source": "manual",
         "started_at": iso_utc(started_at),
         "ended_at": iso_utc(ended_at),
+        "time_source": time_source,
         "tracks": tracks,
         "language": language,
+        "language_source": language_source,
+        **({"num_speakers": num_speakers} if num_speakers else {}),
     })
 
     staging.rename(cfg.inbox / job_id)

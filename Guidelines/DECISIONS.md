@@ -266,3 +266,41 @@ modified; audio references still expire per D-14.
 definition. Treatment specs are per-vault (`_scribe/treatment.md` in each), so other life
 domains can adopt the same pipeline with different treatment rules. The single `vault` path
 in config is the current limitation; multi-vault routing is future work if needed.
+
+---
+
+### D-20 — Transcript-quality upgrades: time provenance, measured language detection, diarization (2026-07-31)
+
+Response to the treatment layer's three pipeline asks (see the NeverHack handoff of
+2026-07-31). Scope reminder: scribe stops at the raw transcript; these all serve making that
+transcript more trustworthy and more attributable.
+
+**1. Time provenance.** `meta.json` and the raw note now carry
+`time_source: exact | user | derived-from-mtime`. Phone exports only carry export time — the
+derived date can be hours off, and treatment must know. Mac capture (Phase 2) will write
+`exact`.
+
+**2. Language detection with a confidence floor.** `scribe process` without `--language`
+transcribes three pooled 40 s windows (15 %/45 %/75 % of the file) in every configured locale
+and compares the engine's own word-confidence. A winner must clear a 0.62 floor with a 0.06
+margin, else the enqueue REFUSES and asks for an explicit flag. D-10 amended, not overturned:
+transcription still always runs pinned; the pin may now be chosen measurably, never guessed.
+Thresholds calibrated on the two real meetings (fr thick accent 0.89 vs 0.00; en Italian
+accent 0.83 vs 0.69) — n=2, marked for recalibration as data accumulates.
+
+**3. Speaker diarization for single-track jobs.** sherpa-onnx (ONNX, no PyTorch): pyannote
+segmentation 3.0 + NeMo titanet embeddings, fixed cluster count (default 2, per-job
+`--speakers N` / meta `num_speakers`). Output: neutral `S1`/`S2` labels in first-appearance
+order on the raw transcript; the treatment layer maps labels to people. Dual-track jobs skip
+(mic/sys roles are ground truth, D-13). **Fail-open**: diarization failure logs a warning and
+the transcript stays unlabelled — an enhancer must never cost a meeting.
+
+**Evidence:** on the 54 min French meeting, all six ground-truth speaker windows land on the
+correct label at ~95 %+ purity; ~0.08× realtime. The embedding model choice is load-bearing
+and config-pinned: the 3D-Speaker eres2net alternative collapsed both voices into one cluster
+on the same audio. Also measured: `contextualStrings` glossary biasing has NO effect on these
+errors (A/B byte-identical) — D-17's glossary caveat upgraded from "weak" to "ineffective for
+correction; kept as documentation and future-engine input".
+
+**Deployment note:** sherpa-onnx wheels dynamically link a specific libonnxruntime version
+without bundling it; bootstrap pins `onnxruntime` and links its dylib into sherpa's rpath.

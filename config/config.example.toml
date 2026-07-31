@@ -37,3 +37,14 @@ opus_bitrate = "32k"         # D-14: 24–32 kbps, ~11 MB/hour
 
 [retention]
 audio_days = 90              # D-14: audio expires, text is forever
+
+[diarize]
+# Speaker labeling for single-track jobs (D-20): neutral S1/S2 labels the
+# treatment layer maps to people. Dual-track jobs never diarize (roles are
+# ground truth). Failure never blocks a job — the transcript stays unlabelled.
+enabled = true
+num_speakers = 2     # per-job override: scribe process --speakers N
+models_dir = "~/.local/share/scribe/models"
+# titanet verified to separate phone room-audio voices; eres2net collapsed on
+# the same recordings. Change only with evidence.
+embedding_model = "nemo_en_titanet_small.onnx"

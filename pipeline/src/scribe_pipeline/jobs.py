@@ -27,6 +27,7 @@ STAGES = [
     "validate",
     "probe",
     "transcribe",
+    "diarize",
     "merge",
     "enrich",
     "render",

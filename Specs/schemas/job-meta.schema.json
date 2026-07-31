@@ -4,7 +4,15 @@
   "title": "scribe job metadata",
   "description": "Written last into a job folder; its presence is the completion signal. See Guidelines/ARCHITECTURE.md.",
   "type": "object",
-  "required": ["schema_version", "job_id", "source", "started_at", "ended_at", "tracks", "language"],
+  "required": [
+    "schema_version",
+    "job_id",
+    "source",
+    "started_at",
+    "ended_at",
+    "tracks",
+    "language"
+  ],
   "additionalProperties": false,
   "properties": {
     "schema_version": {
@@ -18,34 +26,80 @@
       "description": "ISO8601 UTC start plus a short random suffix, e.g. 2026-08-14T093012Z-a1b2c3"
     },
     "source": {
-      "enum": ["mac", "usb", "manual"],
+      "enum": [
+        "mac",
+        "usb",
+        "manual"
+      ],
       "description": "manual = hand-enqueued via `scribe process`; treated like usb (no daemon fields) but with an exact clock."
     },
-    "started_at": { "type": "string", "format": "date-time" },
-    "ended_at": { "type": "string", "format": "date-time" },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "ended_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "time_source": {
+      "enum": [
+        "exact",
+        "user",
+        "derived-from-mtime"
+      ],
+      "description": "Provenance of started_at/ended_at. Phone exports only carry export time; 'derived-from-mtime' tells treatment the date is suspect. Mac capture is 'exact'."
+    },
     "tracks": {
       "type": "array",
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["file", "role"],
+        "required": [
+          "file",
+          "role"
+        ],
         "additionalProperties": false,
         "properties": {
-          "file": { "type": "string", "description": "Relative to the job folder" },
+          "file": {
+            "type": "string",
+            "description": "Relative to the job folder"
+          },
           "role": {
-            "enum": ["mic", "sys", "single"],
+            "enum": [
+              "mic",
+              "sys",
+              "single"
+            ],
             "description": "mic -> labelled 'Me', sys -> labelled 'Them', single -> unlabelled"
           },
-          "sample_rate": { "type": "integer" },
-          "channels": { "type": "integer" },
-          "sha256": { "type": "string" }
+          "sample_rate": {
+            "type": "integer"
+          },
+          "channels": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          }
         }
       }
     },
     "language": {
       "type": "string",
       "default": "fr",
-      "description": "Pinned, never auto-detected (D-10). Default fr; override for the English 10%."
+      "description": "Pinned before transcription, always (D-10). May be chosen by the measured detection step with a confidence floor (D-20)."
+    },
+    "language_source": {
+      "enum": [
+        "user",
+        "detected",
+        "default"
+      ],
+      "description": "How the pin was chosen. 'detected' = confidence-comparison probe (D-20), never a silent guess."
+    },
+    "diarization": {
+      "type": "object",
+      "description": "Present when the diarize stage labeled a single-track job: engine, num_speakers."
     },
     "trigger_app": {
       "type": "string",
@@ -64,23 +118,44 @@
       "description": "usb only. Original filename on the device, for the ingest manifest."
     },
     "calendar": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "description": "Null when no event matched. Ambiguous matches attach all candidates rather than guessing (Spec 02, stage 6).",
       "properties": {
-        "event_id": { "type": "string" },
-        "title": { "type": "string" },
-        "organiser": { "type": "string" },
-        "attendees": { "type": "array", "items": { "type": "string" } },
+        "event_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "organiser": {
+          "type": "string"
+        },
+        "attendees": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "candidates": {
           "type": "array",
           "description": "Populated instead of the above when several events overlap ambiguously.",
-          "items": { "type": "object" }
+          "items": {
+            "type": "object"
+          }
         }
       }
     },
     "notes": {
       "type": "string",
       "description": "Free text from the capture side, e.g. 'finalized after daemon crash'."
+    },
+    "num_speakers": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Hint for the diarize stage on single-track jobs. Default from config."
     }
   }
 }

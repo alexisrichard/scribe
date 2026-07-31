@@ -5,6 +5,9 @@ description = "scribe pipeline worker: job folders in, vault notes and archived 
 requires-python = ">=3.12"
 dependencies = [
     "jsonschema>=4.21",
+    "numpy>=2.5.1",
+    "onnxruntime==1.27.0",
+    "sherpa-onnx>=1.13.4",
 ]
 
 [project.scripts]

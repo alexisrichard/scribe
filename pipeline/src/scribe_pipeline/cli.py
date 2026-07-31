@@ -23,8 +23,9 @@ def main(argv: list[str] | None = None) -> int:
     p_process.add_argument("audio", nargs="?", type=Path, help="single-track audio file")
     p_process.add_argument("--mic", type=Path, help="mic track (with --sys)")
     p_process.add_argument("--sys", dest="sys_track", type=Path, help="system/tap track (with --mic)")
-    p_process.add_argument("--language", help="pinned language code (default from config)")
+    p_process.add_argument("--language", help="pinned language code; omitted = measured detection with a confidence floor (D-20)")
     p_process.add_argument("--started-at", help="ISO8601 start; default derived from file mtime")
+    p_process.add_argument("--speakers", type=int, help="speaker count hint for diarization (single-track; default from config)")
     p_process.add_argument("--run", action="store_true", help="run the worker immediately after")
 
     sub.add_parser("worker", help="drain the inbox (used by launchd)")
@@ -108,6 +109,7 @@ def cmd_process(cfg, args) -> int:
     from datetime import datetime
 
     from .enqueue import enqueue
+    from .language import LanguageDetectionError
 
     started_at = None
     if args.started_at:
@@ -123,8 +125,12 @@ def cmd_process(cfg, args) -> int:
             sys_track=args.sys_track,
             language=args.language,
             started_at=started_at,
+            num_speakers=args.speakers,
         )
     except (ValueError, FileNotFoundError) as e:
+        print(f"scribe process: {e}", file=sys.stderr)
+        return 1
+    except LanguageDetectionError as e:
         print(f"scribe process: {e}", file=sys.stderr)
         return 1
     print(f"enqueued {job_id}")

@@ -148,6 +148,39 @@ def transcribe(cfg: Config, job: Job) -> dict:
     return {"locale": locale, "tracks": stats}
 
 
+# --- 3b. diarize -------------------------------------------------------------
+
+def diarize(cfg: Config, job: Job) -> dict:
+    """Speaker turns for single-track jobs (D-20). An enhancer, never a blocker:
+    any failure logs a warning and the transcript stays unlabelled. Dual-track
+    jobs skip — mic/sys roles are ground truth."""
+    meta = job.meta()
+    roles = [t["role"] for t in meta["tracks"]]
+    if roles != ["single"]:
+        return {"skipped": "dual-track roles are ground truth"}
+    if not cfg.diarize_enabled:
+        return {"skipped": "disabled in config"}
+
+    from .diarize import run_diarization
+
+    audio = job.path / meta["tracks"][0]["file"]
+    duration = (job.stage_result("probe") or {}).get("durations_s", {}).get("single", 0.0)
+    num_speakers = int(meta.get("num_speakers") or cfg.diarize_num_speakers)
+    try:
+        turns = run_diarization(cfg, audio, num_speakers, duration)
+    except Exception as e:  # noqa: BLE001 — quality enhancer, never fails the job
+        log.warning("%s: diarization failed (%s); transcript stays unlabelled", job.id, e)
+        return {"skipped": f"failed: {e}"}
+
+    job.work.mkdir(exist_ok=True)
+    atomic_write_json(job.work / "diarization.json", {
+        "engine": f"sherpa-onnx pyannote3 + {cfg.diarize_embedding_model}",
+        "num_speakers": num_speakers,
+        "turns": turns,
+    })
+    return {"turns": len(turns), "num_speakers": num_speakers}
+
+
 # --- 4. merge ----------------------------------------------------------------
 
 _SENTENCE_ENDINGS = (".", "!", "?", "…")
@@ -207,8 +240,16 @@ def merge(cfg: Config, job: Job) -> dict:
                 merged.append({"role": role, "label": ROLE_LABELS[role], **sentence})
 
     merged.sort(key=lambda s: s["start"])
+
+    labelled = 0
+    diarization_path = job.work / "diarization.json"
+    if diarization_path.exists():
+        from .diarize import label_segments
+        turns = read_json(diarization_path)["turns"]
+        labelled = label_segments(merged, turns)
+
     atomic_write_json(job.work / "merged.json", {"segments": merged})
-    return {"segments": len(merged)}
+    return {"segments": len(merged), "diarize_labelled": labelled}
 
 
 # --- 5. enrich ---------------------------------------------------------------
@@ -282,7 +323,13 @@ def render(cfg: Config, job: Job) -> dict:
     calendar = read_json(job.work / "calendar.json")["calendar"]
     locale = (job.stage_result("transcribe") or {}).get("locale", "")
 
-    note_name, note_text = render_note(cfg, job, meta, merged, calendar)
+    diarization = None
+    diarization_path = job.work / "diarization.json"
+    if diarization_path.exists():
+        diarization = read_json(diarization_path)
+
+    note_name, note_text = render_note(cfg, job, meta, merged, calendar,
+                                       diarization=diarization)
     (job.work / "note.md").write_text(note_text, encoding="utf-8")
     atomic_write_json(job.work / "transcript.json",
                       render_transcript_json(job, meta, merged, locale))
@@ -433,6 +480,7 @@ PIPELINE = [
     ("validate", validate),
     ("probe", probe),
     ("transcribe", transcribe),
+    ("diarize", diarize),
     ("merge", merge),
     ("enrich", enrich),
     ("render", render),
