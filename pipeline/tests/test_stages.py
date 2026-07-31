@@ -192,3 +192,17 @@ class TestRecordingGate:
         assert recording_active(cfg) is False
         self._write_state(cfg, False, iso_utc(utc_now()))
         assert recording_active(cfg) is False
+
+
+class TestMidJobDeferral:
+    def test_recording_mid_job_defers_instead_of_processing(self, cfg, monkeypatch):
+        """Invariant #3 at stage granularity (review finding M4)."""
+        import scribe_pipeline.worker as worker_mod
+        from scribe_pipeline.worker import JobDeferred, process_job
+
+        job = make_job(cfg)
+        monkeypatch.setattr(worker_mod, "recording_active", lambda c: True)
+        with pytest.raises(JobDeferred):
+            process_job(cfg, job)
+        # nothing ran, nothing was marked
+        assert job.progress()["stages"] == {}

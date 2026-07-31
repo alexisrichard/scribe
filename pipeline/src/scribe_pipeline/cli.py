@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import config as config_mod
 from .config import ConfigError
-from .util import parse_iso
+from .util import ToolError, parse_iso
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -127,7 +127,7 @@ def cmd_process(cfg, args) -> int:
             started_at=started_at,
             num_speakers=args.speakers,
         )
-    except (ValueError, FileNotFoundError) as e:
+    except (ValueError, FileNotFoundError, ToolError) as e:
         print(f"scribe process: {e}", file=sys.stderr)
         return 1
     except LanguageDetectionError as e:

@@ -164,13 +164,15 @@ def diarize(cfg: Config, job: Job) -> dict:
     from .diarize import run_diarization
 
     audio = job.path / meta["tracks"][0]["file"]
-    duration = (job.stage_result("probe") or {}).get("durations_s", {}).get("single", 0.0)
     num_speakers = int(meta.get("num_speakers") or cfg.diarize_num_speakers)
     try:
-        turns = run_diarization(cfg, audio, num_speakers, duration)
+        turns = run_diarization(cfg, audio, num_speakers)
     except Exception as e:  # noqa: BLE001 — quality enhancer, never fails the job
         log.warning("%s: diarization failed (%s); transcript stays unlabelled", job.id, e)
         return {"skipped": f"failed: {e}"}
+    if not turns:
+        log.warning("%s: diarization produced no turns; transcript stays unlabelled", job.id)
+        return {"skipped": "no turns"}
 
     job.work.mkdir(exist_ok=True)
     atomic_write_json(job.work / "diarization.json", {
@@ -323,13 +325,13 @@ def render(cfg: Config, job: Job) -> dict:
     calendar = read_json(job.work / "calendar.json")["calendar"]
     locale = (job.stage_result("transcribe") or {}).get("locale", "")
 
-    diarization = None
-    diarization_path = job.work / "diarization.json"
-    if diarization_path.exists():
-        diarization = read_json(diarization_path)
+    # speakers_detected reports what actually got labelled, not the cluster
+    # hint — provenance must never overstate itself (review finding M3).
+    labels_present = sorted({s["label"] for s in merged if s.get("label")})
+    speakers_detected = len(labels_present) if labels_present else None
 
     note_name, note_text = render_note(cfg, job, meta, merged, calendar,
-                                       diarization=diarization)
+                                       speakers_detected=speakers_detected)
     (job.work / "note.md").write_text(note_text, encoding="utf-8")
     atomic_write_json(job.work / "transcript.json",
                       render_transcript_json(job, meta, merged, locale))

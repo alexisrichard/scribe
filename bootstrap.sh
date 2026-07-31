@@ -75,23 +75,50 @@ PY
 step "job directories ($JOBS_ROOT)"
 mkdir -p "$JOBS_ROOT"/{inbox,processing,done,failed,.tmp} "$ARCHIVE_DIR"
 
-step "speech model (French)"
-"$BIN_DIR/scribe-transcribe" --prepare --locale fr-FR
+step "speech models (all configured locales)"
+LOCALES=$("$RUNTIME/venv/bin/python" - <<'PY'
+import os, tomllib
+with open(os.path.expanduser("~/.config/scribe/config.toml"), "rb") as f:
+    cfg = tomllib.load(f)
+print("\n".join(cfg.get("transcribe", {}).get("locales", {"fr": "fr-FR"}).values()))
+PY
+)
+for locale in ${(f)LOCALES}; do
+    "$BIN_DIR/scribe-transcribe" --prepare --locale "$locale"
+done
 
 step "diarization models"
-MODELS_DIR="$RUNTIME/models"
+# models_dir comes from config ([diarize].models_dir) — single source of truth.
+MODELS_DIR=$("$RUNTIME/venv/bin/python" - <<'PY'
+import os, tomllib
+with open(os.path.expanduser("~/.config/scribe/config.toml"), "rb") as f:
+    cfg = tomllib.load(f)
+print(os.path.expanduser(cfg.get("diarize", {}).get("models_dir", "~/.local/share/scribe/models")))
+PY
+)
 mkdir -p "$MODELS_DIR"
+# curl --fail + download-to-temp-then-move: a failed or interrupted download
+# must never leave a partial file that the existence guard then trusts forever.
 if [[ ! -f "$MODELS_DIR/sherpa-onnx-pyannote-segmentation-3-0/model.onnx" ]]; then
-    curl -sL https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2 | tar xj -C "$MODELS_DIR"
+    rm -rf "$MODELS_DIR/sherpa-onnx-pyannote-segmentation-3-0"
+    curl -fL --retry 3 -o "$MODELS_DIR/.seg.tar.bz2" https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2
+    tar xjf "$MODELS_DIR/.seg.tar.bz2" -C "$MODELS_DIR"
+    rm "$MODELS_DIR/.seg.tar.bz2"
 fi
 if [[ ! -f "$MODELS_DIR/nemo_en_titanet_small.onnx" ]]; then
-    curl -sL -o "$MODELS_DIR/nemo_en_titanet_small.onnx" https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx
+    curl -fL --retry 3 -o "$MODELS_DIR/.titanet.tmp" https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx
+    mv "$MODELS_DIR/.titanet.tmp" "$MODELS_DIR/nemo_en_titanet_small.onnx"
 fi
 # sherpa-onnx wheels link libonnxruntime dynamically but don't bundle it; the
 # onnxruntime package has it. Link it where sherpa's rpath looks.
 SHERPA_LIB=$("$RUNTIME/venv/bin/python" -c "import importlib.util, pathlib; print(pathlib.Path(importlib.util.find_spec('sherpa_onnx').origin).parent / 'lib')")
-ORT_DYLIB=$(ls "$RUNTIME"/venv/lib/python*/site-packages/onnxruntime/capi/libonnxruntime.*.dylib | head -1)
-ln -sf "$ORT_DYLIB" "$SHERPA_LIB/"
+ORT_DYLIB=("$RUNTIME"/venv/lib/python*/site-packages/onnxruntime/capi/libonnxruntime.*.dylib(N))
+if [[ ${#ORT_DYLIB[@]} -eq 0 ]]; then
+    echo "ERROR: libonnxruntime dylib not found in the runtime venv — the onnxruntime"
+    echo "wheel layout changed; diarization will fail. Check pipeline/pyproject.toml pin."
+    exit 1
+fi
+ln -sf "${ORT_DYLIB[1]}" "$SHERPA_LIB/"
 
 step "launchd agent"
 sed -e "s|__SCRIBE_BIN__|$BIN_DIR/scribe|g" \

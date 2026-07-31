@@ -92,14 +92,9 @@
     "language_source": {
       "enum": [
         "user",
-        "detected",
-        "default"
+        "detected"
       ],
       "description": "How the pin was chosen. 'detected' = confidence-comparison probe (D-20), never a silent guess."
-    },
-    "diarization": {
-      "type": "object",
-      "description": "Present when the diarize stage labeled a single-track job: engine, num_speakers."
     },
     "trigger_app": {
       "type": "string",

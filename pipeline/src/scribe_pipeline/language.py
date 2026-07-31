@@ -27,8 +27,9 @@ WINDOW_SECONDS = 40
 MIN_WORDS = 25                 # fewer than this pooled = not enough signal
 CONFIDENCE_FLOOR = 0.62        # winner must clear this…
 MIN_MARGIN = 0.06              # …and beat the runner-up by this.
-# Floors calibrated on the first two real meetings (fr thick accent: 0.89 vs
-# 0.04; en Italian accent: ~0.67 vs ~0.60) — n=2, revisit as data accumulates.
+# Floors calibrated on the first two real meetings, pooled-window scores
+# (fr thick accent: 0.89 vs 0.00; en Italian accent: 0.83 vs 0.69) — n=2,
+# revisit as data accumulates.
 
 
 class LanguageDetectionError(Exception):
@@ -41,15 +42,20 @@ def detect_language(cfg: Config, audio: Path) -> tuple[str, dict]:
     from .util import ffprobe_duration_s
 
     duration = ffprobe_duration_s(cfg.tool_ffprobe, audio)
+    if duration < 1.0:
+        raise LanguageDetectionError(f"audio is {duration:.1f}s — nothing to detect from")
+
+    # Short files get one whole-file window; fractional windows would overlap
+    # and double-count the tail.
+    if duration <= WINDOW_SECONDS * len(SAMPLE_WINDOWS) / 0.9:
+        window_plan = [(0.0, duration)]
+    else:
+        window_plan = [(duration * f, WINDOW_SECONDS) for f in SAMPLE_WINDOWS]
 
     scores: dict[str, dict] = {}
     with tempfile.TemporaryDirectory() as tmp:
         windows = []
-        for index, fraction in enumerate(SAMPLE_WINDOWS):
-            offset = duration * fraction
-            if offset >= duration:
-                continue
-            length = min(WINDOW_SECONDS, duration - offset)
+        for index, (offset, length) in enumerate(window_plan):
             window = Path(tmp) / f"win-{index}.wav"
             run([
                 cfg.tool_ffmpeg, "-y", "-loglevel", "error",
@@ -70,16 +76,21 @@ def detect_language(cfg: Config, audio: Path) -> tuple[str, dict]:
         for language, locale in cfg.locales.items():
             out = Path(tmp) / f"probe-{language}.json"
             try:
+                # Same download allowance the transcribe stage gets: a cold
+                # locale model may need fetching on first use.
                 run([
                     cfg.tool_transcribe,
                     "--audio", str(sample),
                     "--locale", locale,
                     "--output", str(out),
-                ], timeout_s=300)
+                ], timeout_s=900)
             except ToolError as e:
-                log.warning("language probe %s failed: %s", locale, e)
-                scores[language] = {"mean_confidence": 0.0, "words": 0, "error": str(e)}
-                continue
+                # Fail CLOSED: a dead probe must disqualify the detection, not
+                # compete as a 0.0 score — else the surviving language "wins"
+                # by walkover and a whole meeting gets pinned wrong.
+                raise LanguageDetectionError(
+                    f"probe for {locale} failed ({e}); pass --language explicitly"
+                ) from e
             result = json.loads(out.read_text())
             words = [
                 w for s in result["segments"] for w in s.get("words", [])

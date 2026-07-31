@@ -28,6 +28,10 @@ class WorkerBusy(Exception):
     pass
 
 
+class JobDeferred(Exception):
+    """A recording started mid-job: back to inbox, resume after the meeting."""
+
+
 def acquire_lock(cfg: Config):
     """Exclusive, non-blocking. Returns the open file handle (keep it alive)."""
     cfg.state_dir.mkdir(parents=True, exist_ok=True)
@@ -78,6 +82,11 @@ def process_job(cfg: Config, job: Job) -> None:
         if job.stage_done(stage_name):
             log.info("%s: %s already complete, skipping", job.id, stage_name)
             continue
+        # Invariant #3 (never transcribe during a recording) holds at stage
+        # granularity, not just between jobs: at Interactive QoS a long stage
+        # would otherwise compete with a live meeting for the P-cores.
+        if recording_active(cfg):
+            raise JobDeferred(f"recording started before stage {stage_name}")
         log.info("%s: %s…", job.id, stage_name)
         result = stage_fn(cfg, job)
         job.mark_stage(stage_name, **(result or {}))
@@ -110,6 +119,10 @@ def drain(cfg: Config) -> int:
             job = jobs.claim(cfg, pending[0])
             try:
                 process_job(cfg, job)
+            except JobDeferred as e:
+                log.info("%s: deferred (%s); back to inbox, will resume on next tick", job.id, e)
+                job.path.rename(cfg.inbox / job.id)
+                break
             except (StageError, ToolError) as e:
                 jobs.to_failed(cfg, job, stage=_current_stage(job), error=str(e))
                 continue

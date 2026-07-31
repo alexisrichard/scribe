@@ -30,7 +30,7 @@ def _yaml_str(value: str) -> str:
 
 
 def render_note(cfg: Config, job: Job, meta: dict, segments: list[dict],
-                calendar: dict | None, diarization: dict | None = None) -> tuple[str, str]:
+                calendar: dict | None, speakers_detected: int | None = None) -> tuple[str, str]:
     """Returns (note filename, note text)."""
     started = parse_iso(meta["started_at"]).astimezone()
     ended = parse_iso(meta["ended_at"]).astimezone()
@@ -77,10 +77,10 @@ def render_note(cfg: Config, job: Job, meta: dict, segments: list[dict],
         # the date/time above may be hours off.
         lines.append(f"time_source: {meta['time_source']}")
     lines.append(f"source: {meta['source']}")
-    if diarization:
-        # Machine-inferred neutral labels (S1, S2, ...). The treatment layer
-        # maps them to people; they are NOT identities.
-        lines.append(f"speakers_detected: {diarization['num_speakers']}")
+    if speakers_detected:
+        # Count of distinct machine-inferred labels actually present in the
+        # body (S1, S2, ...). The treatment layer maps them to people.
+        lines.append(f"speakers_detected: {speakers_detected}")
     if meta.get("trigger_app"):
         lines.append(f"trigger_app: {_yaml_str(meta['trigger_app'])}")
     lines.append(f"job_id: {job.id}")

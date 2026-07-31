@@ -32,6 +32,8 @@ def enqueue(
         raise ValueError("--mic and --sys must be given together")
     if not single and not mic:
         raise ValueError("no audio given")
+    if num_speakers is not None and num_speakers < 1:
+        raise ValueError(f"--speakers must be >= 1, got {num_speakers}")
 
     sources = (
         [(single, "audio.wav", "single")] if single
@@ -43,6 +45,8 @@ def enqueue(
 
     language_source = "user"
     if language is None:
+        # Detection probes the first track only. For dual-track that is the mic
+        # (the user's own voice) — pass --language explicitly if you sat silent.
         # Measured detection with a confidence floor (D-20). Raises rather than
         # guessing; transcription downstream still runs fully pinned (D-10).
         from .language import detect_language

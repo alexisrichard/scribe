@@ -28,8 +28,7 @@ class DiarizationError(Exception):
     pass
 
 
-def run_diarization(cfg: Config, audio: Path, num_speakers: int,
-                    duration_s: float) -> list[dict]:
+def run_diarization(cfg: Config, audio: Path, num_speakers: int) -> list[dict]:
     """Returns turns: [{"start": s, "end": s, "speaker": "S1"}, ...] sorted by
     start, speakers numbered by first appearance."""
     import numpy as np
