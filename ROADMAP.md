@@ -34,8 +34,11 @@ still slack in the calendar.
       no VAD/downsample stages)
 - [x] `scribe-cal` + `scribe-transcribe` helpers
 - [x] Retention pass (dry-run default)
-- [ ] **Still owed: accuracy judgment on real French meeting audio** (test corpus was
-      synthetic TTS — mechanics proven, transcription quality not yet)
+- [x] Real-audio test run 2026-07-31: two ~1 h phone-recorded meetings (fr, thick accent; en,
+      Italian accent — worst-case room audio). Both processed clean; transcripts read well,
+      mean word confidence 0.90 (fr). Weakness is proper nouns/jargon ("SOC"→"suck",
+      "cyber"→"cider") — glossary seeded from the misses. **Final quality verdict is
+      Alexis's call** after reading the notes; if accepted, D-17's open item closes.
 
 **Fed by hand-dropped `.wav` files.** No capture component required. This is deliberate: it gets
 the whole downstream half working and validated on real French audio while the Core Audio risk is

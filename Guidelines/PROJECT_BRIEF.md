@@ -51,9 +51,11 @@ full `large-v3` over `large-v3-turbo`.
   `Specs/02-pipeline-worker.md` demonstrated on real runs (including crash-resume, fail-closed
   archive verification, and a truncation bug found by adversarial review and fixed).
 - **Engine decision changed**: Apple SpeechAnalyzer instead of whisper.cpp — see **D-17**
-  (supersedes D-09; no VAD stage, no downsample). Verified ~14× realtime, French, word
-  timestamps. **Open**: French accuracy on *real* meetings not yet judged; glossary biasing
-  observed weak on synthetic names.
+  (supersedes D-09; no VAD stage, no downsample). Verified ~14× realtime on short clips,
+  ~5× on real hour-long audio. **Real-audio test (2026-07-31)**: two ~1 h phone-recorded
+  meetings (fr thick accent / en Italian accent) transcribed very readably, mean word
+  confidence 0.90; systematic weakness is proper nouns and jargon — glossary seeded from
+  the observed misses. Alexis to give the final quality verdict.
 - **Helpers built**: `scribe-transcribe` (SpeechAnalyzer CLI) and `scribe-cal` (EventKit CLI),
   both in `swift/`. `bootstrap.sh` reproduces the whole stack on a fresh Mac.
 - **Two deployment gotchas encoded in bootstrap.sh** (don't undo): runtime installs outside
