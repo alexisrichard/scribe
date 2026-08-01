@@ -1,6 +1,6 @@
 # Spec 01 — Capture daemon
 
-**Status:** spike done (2026-08-01), daemon not yet built. **Risk: was highest; the API surface is now largely proven.**
+**Status:** spike complete and green (2026-08-01). **Risk: retired — dual-track capture is proven on this machine.**
 **Phase:** 2 (see ROADMAP.md)
 
 A Swift menu bar app that detects meetings, records two synchronized audio tracks, and emits a
@@ -17,22 +17,30 @@ The probe lives at `swift/Sources/scribe-capture-probe/`; re-run it after any OS
 |---|---|
 | `kAudioHardwarePropertyProcessObjectList` | **CONFIRMED** — 23 process objects enumerated |
 | `kAudioProcessPropertyBundleID` | **CONFIRMED** — readable per object |
-| `kAudioProcessPropertyIsRunningInput` / `Output` | **CONFIRMED** — and the self-test showed `IsRunningInput = 1` on our own process while capturing, i.e. the trigger signal is live and truthful |
-| `kAudioHardwarePropertyTranslatePIDToProcessObject` | **CONFIRMED** — pid → object works (needs the pid passed as qualifier data) |
+| `kAudioProcessPropertyIsRunningInput` / `Output` | **CONFIRMED** — self-test showed `IsRunningInput = 1` on our own process while capturing. The D-08 trigger signal is live and truthful. |
+| `kAudioHardwarePropertyTranslatePIDToProcessObject` | **CONFIRMED** — pid → object (pid passed as qualifier data) |
 | Property listener on the process list | **CONFIRMED** — `AudioObjectAddPropertyListenerBlock` registers; no polling needed |
-| `CATapDescription(stereoMixdownOfProcesses:)` + `AudioHardwareCreateProcessTap` | **CONFIRMED** — tap object created |
-| `AudioHardwareCreateAggregateDevice` with `kAudioAggregateDeviceTapListKey` | **CONFIRMED** — private aggregate with a tap sub-entry and `kAudioSubTapDriftCompensationKey` |
-| Tap-only IOProc | **CONFIRMED** — 939 callbacks, one 2-ch stream, exactly 10.0 s at 48 kHz |
-| **Mic + tap aggregate, `AudioDeviceStart`** | **BLOCKED** — `OSStatus 268451843`; see TCC note below |
-| **Tap audio content** | **BLOCKED** — captured 10 s of digital silence (RMS 0.0000) |
+| `CATapDescription(stereoMixdownOfProcesses:)` + `AudioHardwareCreateProcessTap` | **CONFIRMED** |
+| `AudioHardwareCreateAggregateDevice` + `kAudioAggregateDeviceTapListKey` | **CONFIRMED** — private aggregate, mic sub-device + tap, `kAudioSubTapDriftCompensationKey` on |
+| **One IOProc delivering both streams** | **CONFIRMED** — 2 streams (mic 1 ch, tap 2 ch), **identical frame counts from the same callback**. Sample alignment holds; the merge stage's correctness requirement is satisfied by construction. |
+| **Tap audio content, sustained** | **CONFIRMED** — 60 s tone, 15 s capture: tap RMS 0.0884 in **15/15** seconds, flat. Tap does not decay or stop. |
+| **Mic audio content, simultaneous** | **CONFIRMED** — 15/15 seconds, room level 0.0024 |
+| Format | Aggregate ran at the input device's 48 kHz; tap arrived stereo Float32, mic mono Float32 |
 
-**Both blocked items have the same suspected cause: TCC was never granted.** The probe ran from
-a non-interactive agent shell where macOS auto-denies rather than prompting. macOS delivers
-*silence* rather than an error for un-granted audio capture, which is exactly the RMS-0 result,
-and the mic sub-device start failure is the microphone half of the same problem.
-**Resolve by running the probe from Terminal and clicking Allow on both prompts** (see
-"Running the spike" below), then update this table with the result. Until that is done, do not
-conclude anything about tap audio fidelity.
+### TCC is per responsible process — this is why D-16 exists
+
+Reproduced: the same signed binary captures **silence** from the tap when launched by an agent
+shell, and full-level audio when launched from Terminal, with no error either way. macOS grants
+"screen & system audio recording" against the *responsible* process and **fails silently** when
+it is not granted.
+
+Consequences for the daemon, all load-bearing:
+- Ship as an `.app` with a stable bundle ID and a stable signature (D-16). The bundle is the
+  grant holder; a bare CLI inherits its launcher's grant and behaves differently per launcher.
+- **Never trust "the tap started" as proof of capture.** A silent tap is indistinguishable from
+  a quiet meeting via return codes. The daemon must measure signal on both tracks early in a
+  recording and warn if the tap is digitally silent (all-zero, not merely quiet).
+- Re-granting is required after any signing-identity change.
 
 ### Two implementation facts the spike bought (both cost a crash to learn)
 

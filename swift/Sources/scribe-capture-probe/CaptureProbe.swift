@@ -99,6 +99,9 @@ struct CaptureProbe {
                  : CommandLine.arguments.contains("--mic-only") ? "mic-only" : "full"
         print("mode: \(mode)")
         let audioFile = CommandLine.arguments.dropFirst().first { !$0.hasPrefix("--") } ?? "/System/Library/Sounds/Submarine.aiff"
+        // One long-playing afplay: the tap binds to THIS process object, so a
+        // shell loop respawning afplay would silently tap a dead process. Feed
+        // it a source longer than the capture window.
         let player = Process()
         player.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
         player.arguments = [audioFile]
@@ -181,7 +184,7 @@ struct CaptureProbe {
                                                           makeIOBlock(capture))
         check(ioStatus, "[6] AudioDeviceCreateIOProcIDWithBlock")
         check(AudioDeviceStart(aggregateID, procID), "[6] AudioDeviceStart")
-        print("[6] capturing ~10 s (speak or make noise near the mic to light up the mic stream)…")
+        print("[6] capturing ~15 s — a 440 Hz tone should be playing the WHOLE time; talk into the mic too…")
 
         // -------- 7. While capturing: does our own process show IsRunningInput? --------
         Thread.sleep(forTimeInterval: 3.0)
@@ -196,7 +199,7 @@ struct CaptureProbe {
             ? getUInt32(selfObject, kAudioProcessPropertyIsRunningInput) : nil
         print("[7] trigger signal self-test: our process IsRunningInput = \(selfInput.map(String.init) ?? "unavailable") (expect 1 while the aggregate captures the mic)")
 
-        Thread.sleep(forTimeInterval: 7.0)
+        Thread.sleep(forTimeInterval: 12.0)
         AudioDeviceStop(aggregateID, procID)
         if let procID { AudioDeviceDestroyIOProcID(aggregateID, procID) }
         AudioHardwareDestroyAggregateDevice(aggregateID)
@@ -216,6 +219,22 @@ struct CaptureProbe {
             let rms = sqrt(samples.reduce(0) { $0 + Double($1) * Double($1) } / Double(max(samples.count, 1)))
             let seconds = Double(frames) / inputRate
             print("    stream \(index): \(channelCount) ch, \(frames) frames (~\(String(format: "%.1f", seconds)) s), RMS \(String(format: "%.4f", rms))")
+
+            // Per-second energy: a tap that dies mid-capture shows up here and
+            // nowhere else. A continuous tone must be loud in EVERY band.
+            let perSecond = Int(inputRate) * channelCount
+            var bands: [String] = []
+            var second = 0
+            while (second + 1) * perSecond <= samples.count {
+                let slice = samples[second * perSecond..<(second + 1) * perSecond]
+                let bandRMS = sqrt(slice.reduce(0) { $0 + Double($1) * Double($1) } / Double(perSecond))
+                bands.append(String(format: "%.4f", bandRMS))
+                second += 1
+            }
+            print("      per-second RMS: \(bands.joined(separator: " "))")
+            let liveBands = bands.filter { Double($0)! > 0.0005 }.count
+            let role = index == 0 && capture.buffers.count > 1 ? "mic" : "tap"
+            print("      -> \(role): \(liveBands)/\(bands.count) seconds carry audio")
 
             let url = outDir.appendingPathComponent("stream-\(index).wav")
             let format = AVAudioFormat(standardFormatWithSampleRate: inputRate,
