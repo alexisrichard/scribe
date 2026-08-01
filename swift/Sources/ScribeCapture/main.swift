@@ -90,6 +90,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+// --self-test <bundle-id> [seconds]: run a real capture through the production
+// CaptureEngine and report per-track signal, then exit. Exists because a tap can
+// succeed and deliver silence (wrong process family, or an ungranted
+// permission), and no return code reveals that — only measuring the samples does.
+if let index = CommandLine.arguments.firstIndex(of: "--self-test") {
+    let bundleID = index + 1 < CommandLine.arguments.count
+        ? CommandLine.arguments[index + 1] : "com.google.Chrome"
+    let seconds = index + 2 < CommandLine.arguments.count
+        ? Double(CommandLine.arguments[index + 2]) ?? 12 : 12
+    SelfTest.run(bundleID: bundleID, seconds: seconds)
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

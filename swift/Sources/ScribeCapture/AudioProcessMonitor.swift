@@ -15,7 +15,11 @@ import Foundation
 struct AudioProcess: Sendable, Equatable {
     let objectID: AudioObjectID
     let pid: pid_t
+    /// The process's own bundle id, e.g. "com.google.Chrome.helper".
     let bundleID: String
+    /// The allowlisted app it belongs to, e.g. "com.google.Chrome". This is
+    /// what gets tapped (the whole family) and recorded in meta.
+    let appBundleID: String
 }
 
 protocol AudioProcessMonitorDelegate: AnyObject, Sendable {
@@ -105,12 +109,19 @@ final class AudioProcessMonitor {
             guard let bundleID = CoreAudioHelpers.string(objectID, kAudioProcessPropertyBundleID),
                   CoreAudioHelpers.uint32(objectID, kAudioProcessPropertyIsRunningInput) == 1
             else { return nil }
+            // Match helpers too: it is `com.google.Chrome.helper` that holds the
+            // mic, never `com.google.Chrome`, so exact matching would mean the
+            // trigger never fires for Chrome, Teams, Slack or any Electron app.
             // Blocklist wins over allowlist, always.
-            guard !config.blocklist.contains(bundleID),
-                  config.allowlist.contains(bundleID) else { return nil }
+            guard !config.blocklist.contains(where: {
+                      CoreAudioHelpers.bundleID(bundleID, belongsTo: $0) }),
+                  let app = config.allowlist.first(where: {
+                      CoreAudioHelpers.bundleID(bundleID, belongsTo: $0) })
+            else { return nil }
             var pid: pid_t = 0
             _ = CoreAudioHelpers.data(objectID, kAudioProcessPropertyPID, &pid)
-            return AudioProcess(objectID: objectID, pid: pid, bundleID: bundleID)
+            return AudioProcess(objectID: objectID, pid: pid,
+                                bundleID: bundleID, appBundleID: app)
         }
     }
 

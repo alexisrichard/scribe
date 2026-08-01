@@ -49,6 +49,10 @@ final class MenuBarController: NSObject {
         let logs = NSMenuItem(title: "Open log…", action: #selector(openLog), keyEquivalent: "")
         logs.target = self
         menu.addItem(logs)
+        let permissions = NSMenuItem(title: "Check audio permissions…",
+                                     action: #selector(openPermissions), keyEquivalent: "")
+        permissions.target = self
+        menu.addItem(permissions)
 
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit scribe", action: #selector(quit), keyEquivalent: "q")
@@ -62,17 +66,37 @@ final class MenuBarController: NSObject {
         guard let button = statusItem.button else { return }
         let symbol = isRecording ? "record.circle.fill" : "waveform"
         let description = isRecording ? "scribe: RECORDING" : "scribe: idle"
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)
-        image?.isTemplate = !isRecording       // recording state keeps its colour
+        var image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)
+
+        if isRecording {
+            // Force red with a palette configuration rather than a template +
+            // tint: a non-template image ignores contentTintColor and renders
+            // black, which is nearly invisible on a dark menu bar. Bigger and
+            // bolder too — this is the consent surface, it must be unmissable.
+            let configuration = NSImage.SymbolConfiguration(
+                pointSize: 15, weight: .bold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
+            image = image?.withSymbolConfiguration(configuration)
+            image?.isTemplate = false
+        } else {
+            // Template: adapts to light/dark menu bar automatically.
+            image?.isTemplate = true
+        }
         button.image = image
-        button.contentTintColor = isRecording ? .systemRed : nil
+        button.contentTintColor = nil
         button.toolTip = description
 
         if isRecording, let since {
             let elapsed = Int(Date().timeIntervalSince(since))
-            button.title = String(format: " %d:%02d", elapsed / 60, elapsed % 60)
+            let text = String(format: " %d:%02d", elapsed / 60, elapsed % 60)
+            // Red, bold, monospaced digits so the timer neither flickers in
+            // width nor fades into the menu bar.
+            button.attributedTitle = NSAttributedString(string: text, attributes: [
+                .foregroundColor: NSColor.systemRed,
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold),
+            ])
         } else {
-            button.title = ""
+            button.attributedTitle = NSAttributedString(string: "")
         }
 
         if let menu = statusItem.menu {
@@ -118,6 +142,14 @@ final class MenuBarController: NSObject {
         if let config = try? Config.load() {
             NSWorkspace.shared.open(config.log)
         }
+    }
+
+    /// System audio capture fails silently when unauthorized, so make the
+    /// settings pane one click away.
+    @objc private func openPermissions() {
+        let url = URL(string:
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
+        NSWorkspace.shared.open(url)
     }
 
     @objc private func quit() {

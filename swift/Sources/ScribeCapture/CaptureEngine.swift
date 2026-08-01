@@ -91,11 +91,17 @@ final class CaptureEngine {
         }
         sampleRate = CoreAudioHelpers.nominalSampleRate(inputDevice)
 
-        // 1. Tap only the triggering process: unrelated system audio (Spotify,
-        //    notifications) never reaches sys.wav. This is what a BlackHole
+        // 1. Tap the triggering app's WHOLE process family — main plus helpers.
+        //    Meeting apps render audio in a helper, so tapping only the process
+        //    that holds the mic (or the main app) produces a valid but silent
+        //    tap. Still scoped to that one app: unrelated system audio (Spotify,
+        //    notifications) never reaches sys.wav, which is what a BlackHole
         //    setup gets wrong.
-        let description = CATapDescription(stereoMixdownOfProcesses: [target.objectID])
-        description.name = "scribe capture (\(target.bundleID))"
+        var targets = CoreAudioHelpers.processObjects(inFamily: target.appBundleID)
+        if !targets.contains(target.objectID) { targets.append(target.objectID) }
+        Log.info("tapping \(targets.count) process object(s) of \(target.appBundleID)")
+        let description = CATapDescription(stereoMixdownOfProcesses: targets)
+        description.name = "scribe capture (\(target.appBundleID))"
         description.muteBehavior = CATapMuteBehavior.unmuted  // never mute the call
         description.isPrivate = true               // invisible to other apps
         var tap = AudioObjectID(kAudioObjectUnknown)
@@ -203,7 +209,7 @@ final class CaptureEngine {
 
         isRunning = true
         startedAt = Date()
-        targetBundleID = target.bundleID
+        targetBundleID = target.appBundleID
         self.directory = directory
         Log.info("capture started: \(target.bundleID) -> \(directory.lastPathComponent) @ \(Int(sampleRate)) Hz")
     }

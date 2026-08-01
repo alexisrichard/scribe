@@ -8,6 +8,7 @@
 // Spawns `afplay` as the stand-in meeting app, taps it, records ~10 s dual-track
 // to /tmp/scribe-probe/, and prints findings. Exit 0 = all verified.
 
+import AppKit
 import AVFoundation
 import CoreAudio
 import Foundation
@@ -88,11 +89,99 @@ struct CaptureProbe {
         }
         print("    (bundle IDs readable: \(processes.contains { getString($0, kAudioProcessPropertyBundleID) != nil }); any IsRunningInput now: \(anyInput))")
 
+        if CommandLine.arguments.contains("--list-processes") {
+            print("\n[list] every audio process object:")
+            for object in processes {
+                var pid: pid_t = 0
+                _ = getData(object, kAudioProcessPropertyPID, &pid)
+                let bundle = getString(object, kAudioProcessPropertyBundleID) ?? "-"
+                let runningInput = getUInt32(object, kAudioProcessPropertyIsRunningInput) ?? 0
+                let runningOutput = getUInt32(object, kAudioProcessPropertyIsRunningOutput) ?? 0
+                var name = "?"
+                if let app = NSRunningApplication(processIdentifier: pid) {
+                    name = app.localizedName ?? "?"
+                } else {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+                    proc.arguments = ["-p", "\(pid)", "-o", "comm="]
+                    let pipe = Pipe(); proc.standardOutput = pipe
+                    try? proc.run(); proc.waitUntilExit()
+                    name = String(data: pipe.fileHandleForReading.readDataToEndOfFile(),
+                                  encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                                  .components(separatedBy: "/").last ?? "?"
+                }
+                print(String(format: "    obj %4d  pid %6d  in=%d out=%d  %-32@  %@",
+                             object, pid, runningInput, runningOutput,
+                             bundle as NSString, name as NSString))
+            }
+            exit(0)
+        }
+
         // -------- 2. Property listener registration --------
         var listenerAddr = address(kAudioHardwarePropertyProcessObjectList)
         let listenerStatus = AudioObjectAddPropertyListenerBlock(
             AudioObjectID(kAudioObjectSystemObject), &listenerAddr, DispatchQueue.main) { _, _ in }
         print("\n[2] property listener on ProcessObjectList: \(listenerStatus == noErr ? "registered OK" : "FAILED \(listenerStatus)")")
+
+        // -------- 3b. Tap an existing app's whole bundle family --------
+        // Proves the multi-process fix: meeting apps render audio in helpers,
+        // so the tap must cover <bundle> AND <bundle>.* — not the main process.
+        if let index = CommandLine.arguments.firstIndex(of: "--tap-bundle"),
+           index + 1 < CommandLine.arguments.count {
+            let base = CommandLine.arguments[index + 1]
+            let family = processes.filter { object in
+                guard let b = getString(object, kAudioProcessPropertyBundleID) else { return false }
+                return b == base || b.hasPrefix(base + ".")
+            }
+            print("\n[family] \(base): \(family.count) process object(s)")
+            for object in family {
+                var pid: pid_t = 0
+                _ = getData(object, kAudioProcessPropertyPID, &pid)
+                print("    obj \(object) pid \(pid) \(getString(object, kAudioProcessPropertyBundleID) ?? "-") "
+                    + "out=\(getUInt32(object, kAudioProcessPropertyIsRunningOutput) ?? 0)")
+            }
+            guard !family.isEmpty else { fail("no process objects for \(base)") }
+
+            let familyTap = CATapDescription(stereoMixdownOfProcesses: family)
+            familyTap.name = "scribe-family-probe"
+            familyTap.muteBehavior = CATapMuteBehavior.unmuted
+            familyTap.isPrivate = true
+            var familyTapID = AudioObjectID(kAudioObjectUnknown)
+            check(AudioHardwareCreateProcessTap(familyTap, &familyTapID), "family tap")
+
+            let aggDescription: [String: Any] = [
+                kAudioAggregateDeviceNameKey: "scribe family probe",
+                kAudioAggregateDeviceUIDKey: "scribe-family-\(UUID().uuidString)",
+                kAudioAggregateDeviceIsPrivateKey: true,
+                kAudioAggregateDeviceTapListKey: [[
+                    kAudioSubTapUIDKey: familyTap.uuid.uuidString,
+                    kAudioSubTapDriftCompensationKey: true]],
+            ]
+            var aggID = AudioObjectID(kAudioObjectUnknown)
+            check(AudioHardwareCreateAggregateDevice(aggDescription as CFDictionary, &aggID),
+                  "family aggregate")
+            let familyCapture = Capture()
+            var familyProc: AudioDeviceIOProcID?
+            check(AudioDeviceCreateIOProcIDWithBlock(&familyProc, aggID, nil,
+                                                     makeIOBlock(familyCapture)), "family ioproc")
+            check(AudioDeviceStart(aggID, familyProc), "family start")
+            print("[family] capturing 10 s…")
+            Thread.sleep(forTimeInterval: 10)
+            AudioDeviceStop(aggID, familyProc)
+            if let familyProc { AudioDeviceDestroyIOProcID(aggID, familyProc) }
+            AudioHardwareDestroyAggregateDevice(aggID)
+            AudioHardwareDestroyProcessTap(familyTapID)
+
+            for (i, samples) in familyCapture.buffers.enumerated() {
+                let rms = sqrt(samples.reduce(0) { $0 + Double($1) * Double($1) }
+                               / Double(max(samples.count, 1)))
+                let peak = samples.map { abs($0) }.max() ?? 0
+                print(String(format: "[family] stream %d: RMS %.5f peak %.4f (%d callbacks)",
+                             i, rms, peak, familyCapture.callbackCount))
+                print(rms > 0.0001 ? "[family] TAP CARRIES AUDIO ✓" : "[family] SILENT ✗")
+            }
+            exit(0)
+        }
 
         // -------- 3. Spawn afplay and translate its PID --------
         let mode = CommandLine.arguments.contains("--tap-only") ? "tap-only"

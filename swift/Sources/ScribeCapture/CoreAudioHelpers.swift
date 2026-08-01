@@ -74,6 +74,26 @@ enum CoreAudioHelpers {
         string(device, kAudioDevicePropertyDeviceUID)
     }
 
+    /// Every audio process object belonging to an app bundle family.
+    ///
+    /// Modern meeting apps are multi-process: Chrome renders audio in
+    /// `com.google.Chrome.helper`, Teams in `com.microsoft.teams2.modulehost`,
+    /// Electron apps in `<bundle>.helper`. The MAIN process usually renders no
+    /// audio at all, so tapping it yields a technically-valid, permanently
+    /// SILENT tap. Verified on macOS 26.6: `com.google.Chrome` has no audio
+    /// process object while two `com.google.Chrome.helper` objects do.
+    static func processObjects(inFamily baseBundleID: String) -> [AudioObjectID] {
+        processObjects().filter { object in
+            guard let bundleID = string(object, kAudioProcessPropertyBundleID) else { return false }
+            return bundleID == baseBundleID || bundleID.hasPrefix(baseBundleID + ".")
+        }
+    }
+
+    /// True when `bundleID` is the app itself or one of its helpers.
+    static func bundleID(_ bundleID: String, belongsTo baseBundleID: String) -> Bool {
+        bundleID == baseBundleID || bundleID.hasPrefix(baseBundleID + ".")
+    }
+
     static func nominalSampleRate(_ device: AudioObjectID) -> Double {
         var rate: Float64 = 0
         _ = data(device, kAudioDevicePropertyNominalSampleRate, &rate)

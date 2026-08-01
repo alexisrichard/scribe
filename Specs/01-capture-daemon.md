@@ -27,6 +27,46 @@ The probe lives at `swift/Sources/scribe-capture-probe/`; re-run it after any OS
 | **Mic audio content, simultaneous** | **CONFIRMED** — 15/15 seconds, room level 0.0024 |
 | Format | Aggregate ran at the input device's 48 kHz; tap arrived stereo Float32, mic mono Float32 |
 
+### Meeting apps are multi-process: tap the BUNDLE FAMILY, never one process
+
+Found by real testing on 2026-08-01, after three consecutive captures produced a
+silent `sys.wav` that was initially misread as a permissions problem.
+
+```
+obj 129 pid 1392  com.google.Chrome         out=0   <- the main process renders NO audio
+obj 125 pid 2213  com.google.Chrome.helper  out=1   <- the audio is here
+obj 127 pid 2220  com.microsoft.teams2.modulehost   <- Teams, same story
+```
+
+Chrome, Teams, Slack, Electron apps and Claude all render audio in **helper**
+processes. A tap on the main process is created successfully, starts
+successfully, and delivers **pure silence forever**. Nothing in any return code
+says so.
+
+Two consequences, both implemented:
+
+1. **The tap covers the whole family.** Collect every audio process object whose
+   bundle id equals the app's or starts with `<app>.`, and pass the array to
+   `CATapDescription(stereoMixdownOfProcesses:)`. Still scoped to that one app —
+   Spotify never leaks into `sys.wav`.
+2. **The allowlist matches families too.** It is
+   `com.google.Chrome.helper` that holds the microphone, never
+   `com.google.Chrome`, so exact-match allowlisting means **the trigger never
+   fires for any browser or Electron meeting app**. Matching is prefix-based
+   (`com.google.Chrome` matches its helpers); the blocklist uses the same rule
+   so it still wins.
+
+Verified with the production `CaptureEngine`:
+`ScribeCapture --self-test com.google.Chrome 12` → mic ✓, tap ✓.
+
+### Never trust "the tap started" — measure the samples
+
+Both this bug and the TCC bug below present identically: success everywhere, and
+silence on disk. The daemon therefore measures peak amplitude per track and
+records digital silence in `meta.json` notes plus a notification, and
+`--self-test <bundle-id> [seconds]` exists to check any app on demand. Use it
+before trusting a new meeting app for the first time.
+
 ### TCC is per responsible process — this is why D-16 exists
 
 Reproduced: the same signed binary captures **silence** from the tap when launched by an agent

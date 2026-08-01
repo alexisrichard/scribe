@@ -171,14 +171,24 @@ final class RecordingController {
             return
         }
         guard let frontmost = NSWorkspace.shared.frontmostApplication,
-              let bundleID = frontmost.bundleIdentifier,
-              let objectID = CoreAudioHelpers.processObject(forPID: frontmost.processIdentifier) else {
-            notify("scribe: cannot start", "No audio process to tap. Open the meeting app first.")
+              let bundleID = frontmost.bundleIdentifier else {
+            notify("scribe: cannot start", "No frontmost app to tap.")
+            return
+        }
+        // Prefer a process object from the app's family that actually exists in
+        // the HAL — the main process often has none (Chrome, Teams, Electron).
+        let family = CoreAudioHelpers.processObjects(inFamily: bundleID)
+        guard let objectID = family.first
+                ?? CoreAudioHelpers.processObject(forPID: frontmost.processIdentifier) else {
+            notify("scribe: cannot start",
+                   "\(frontmost.localizedName ?? bundleID) has no audio process yet. "
+                 + "Start the audio or the call first, then try again.")
             return
         }
         beginCapture(target: AudioProcess(objectID: objectID,
                                           pid: frontmost.processIdentifier,
-                                          bundleID: bundleID), manual: true)
+                                          bundleID: bundleID,
+                                          appBundleID: bundleID), manual: true)
     }
 
     private func reset() {
