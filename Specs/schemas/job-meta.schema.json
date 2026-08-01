@@ -92,9 +92,10 @@
     "language_source": {
       "enum": [
         "user",
-        "detected"
+        "detected",
+        "default"
       ],
-      "description": "How the pin was chosen. 'detected' = confidence-comparison probe (D-20), never a silent guess."
+      "description": "How the language pin was chosen. 'default' = the capture side only knew the configured default; the pipeline then runs measured detection (D-20) and re-pins if confident. Never a silent guess."
     },
     "trigger_app": {
       "type": "string",

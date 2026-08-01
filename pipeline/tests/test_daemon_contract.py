@@ -32,7 +32,7 @@ def daemon_meta(**overrides):
              "sha256": "b" * 64},
         ],
         "language": "fr",
-        "language_source": "user",
+        "language_source": "default",
         "bundle_id": "us.zoom.xos",
         "trigger_app": "zoom.us",
     }
@@ -43,6 +43,14 @@ def daemon_meta(**overrides):
 class TestDaemonMetaValidates:
     def test_live_capture_meta(self):
         jsonschema.validate(daemon_meta(), _load_schema())
+
+    def test_daemon_declares_default_language_so_pipeline_detects(self):
+        """The daemon cannot know a meeting's language; it must say 'default'
+        so the transcribe stage runs measured detection (D-20) instead of
+        transcribing an English meeting with the French default pinned."""
+        meta = daemon_meta()
+        assert meta["language_source"] == "default"
+        jsonschema.validate(meta, _load_schema())
 
     def test_recovered_capture_meta(self):
         jsonschema.validate(

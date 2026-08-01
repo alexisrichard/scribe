@@ -114,9 +114,28 @@ def probe(cfg: Config, job: Job) -> dict:
 # --- 3. transcribe -----------------------------------------------------------
 
 def transcribe(cfg: Config, job: Job) -> dict:
-    """Each track independently, locale pinned from meta (D-10), glossary injected (D-12)."""
+    """Each track independently, locale pinned from meta (D-10), glossary injected (D-12).
+
+    When meta says the language is only the configured DEFAULT (the capture
+    daemon cannot know what language a meeting will be in), run the measured
+    detection first (D-20) and pin the winner. Still never a guess: if detection
+    is not confident, the configured default stands.
+    """
     meta = job.meta()
-    locale = cfg.locale_for(meta["language"])
+    language = meta["language"]
+    detected = None
+    if meta.get("language_source") == "default":
+        from .language import LanguageDetectionError, detect_language
+        primary = job.path / meta["tracks"][0]["file"]
+        try:
+            language, scores = detect_language(cfg, primary)
+            detected = {"language": language, "scores": scores}
+            log.info("%s: language detected as %s (meta had default %s)",
+                     job.id, language, meta["language"])
+        except LanguageDetectionError as e:
+            log.info("%s: detection inconclusive (%s); keeping default %s",
+                     job.id, e, meta["language"])
+    locale = cfg.locale_for(language)
     durations = (job.stage_result("probe") or {}).get("durations_s", {})
     job.work.mkdir(exist_ok=True)
 
@@ -145,7 +164,8 @@ def transcribe(cfg: Config, job: Job) -> dict:
         stats[role] = f"{len(result['segments'])} segments in {result['elapsed_s']:.1f}s"
         log.info("%s: transcribed %s (%s)", job.id, role, stats[role])
 
-    return {"locale": locale, "tracks": stats}
+    return {"locale": locale, "language": language, "tracks": stats,
+            **({"detected": detected} if detected else {})}
 
 
 # --- 3b. diarize -------------------------------------------------------------
@@ -323,12 +343,20 @@ def render(cfg: Config, job: Job) -> dict:
     meta = job.meta()
     merged = read_json(job.work / "merged.json")["segments"]
     calendar = read_json(job.work / "calendar.json")["calendar"]
-    locale = (job.stage_result("transcribe") or {}).get("locale", "")
+    transcribe_result = job.stage_result("transcribe") or {}
+    locale = transcribe_result.get("locale", "")
+    # The transcribe stage may have re-pinned a default; the note must say what
+    # was actually used, not what the capture side guessed.
+    meta = {**meta, "language": transcribe_result.get("language", meta["language"])}
 
-    # speakers_detected reports what actually got labelled, not the cluster
-    # hint — provenance must never overstate itself (review finding M3).
-    labels_present = sorted({s["label"] for s in merged if s.get("label")})
-    speakers_detected = len(labels_present) if labels_present else None
+    # speakers_detected reports MACHINE-INFERRED speakers only. Dual-track
+    # Me/Them labels are ground truth from the capture roles, not inference —
+    # reporting them here would imply diarization ran when it did not.
+    speakers_detected = None
+    if (job.work / "diarization.json").exists():
+        inferred = sorted({s["label"] for s in merged
+                           if (s.get("label") or "").startswith("S")})
+        speakers_detected = len(inferred) or None
 
     note_name, note_text = render_note(cfg, job, meta, merged, calendar,
                                        speakers_detected=speakers_detected)

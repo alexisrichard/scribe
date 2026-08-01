@@ -62,7 +62,10 @@ enum JobWriter {
             "time_source": timeSource,
             "tracks": tracks,
             "language": config.defaultLanguage,
-            "language_source": "user",
+            // The daemon cannot know a meeting's language in advance; this is
+            // the configured default, and saying so lets the pipeline run
+            // measured detection instead of transcribing English as French.
+            "language_source": "default",
         ]
         if let bundleID { meta["bundle_id"] = bundleID }
         if let triggerApp { meta["trigger_app"] = triggerApp }
