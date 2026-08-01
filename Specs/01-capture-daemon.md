@@ -1,6 +1,6 @@
 # Spec 01 — Capture daemon
 
-**Status:** not started. **Risk: highest in the project.**
+**Status:** spike done (2026-08-01), daemon not yet built. **Risk: was highest; the API surface is now largely proven.**
 **Phase:** 2 (see ROADMAP.md)
 
 A Swift menu bar app that detects meetings, records two synchronized audio tracks, and emits a
@@ -10,9 +10,50 @@ job folder. It does nothing else. It does not transcribe, summarize, or store no
 
 ## Read this first
 
-Every Core Audio detail below is written from general knowledge and is marked **VERIFY**. None of
-it has been confirmed against macOS 26.5.1 on this machine. Confirm the API surface before
-building on it, and **update this spec with what you find, including negative results.**
+**Spike run 2026-08-01 against macOS 26.6 (build 25G72) — most VERIFY items are now settled.**
+The probe lives at `swift/Sources/scribe-capture-probe/`; re-run it after any OS update.
+
+| Item | Result |
+|---|---|
+| `kAudioHardwarePropertyProcessObjectList` | **CONFIRMED** — 23 process objects enumerated |
+| `kAudioProcessPropertyBundleID` | **CONFIRMED** — readable per object |
+| `kAudioProcessPropertyIsRunningInput` / `Output` | **CONFIRMED** — and the self-test showed `IsRunningInput = 1` on our own process while capturing, i.e. the trigger signal is live and truthful |
+| `kAudioHardwarePropertyTranslatePIDToProcessObject` | **CONFIRMED** — pid → object works (needs the pid passed as qualifier data) |
+| Property listener on the process list | **CONFIRMED** — `AudioObjectAddPropertyListenerBlock` registers; no polling needed |
+| `CATapDescription(stereoMixdownOfProcesses:)` + `AudioHardwareCreateProcessTap` | **CONFIRMED** — tap object created |
+| `AudioHardwareCreateAggregateDevice` with `kAudioAggregateDeviceTapListKey` | **CONFIRMED** — private aggregate with a tap sub-entry and `kAudioSubTapDriftCompensationKey` |
+| Tap-only IOProc | **CONFIRMED** — 939 callbacks, one 2-ch stream, exactly 10.0 s at 48 kHz |
+| **Mic + tap aggregate, `AudioDeviceStart`** | **BLOCKED** — `OSStatus 268451843`; see TCC note below |
+| **Tap audio content** | **BLOCKED** — captured 10 s of digital silence (RMS 0.0000) |
+
+**Both blocked items have the same suspected cause: TCC was never granted.** The probe ran from
+a non-interactive agent shell where macOS auto-denies rather than prompting. macOS delivers
+*silence* rather than an error for un-granted audio capture, which is exactly the RMS-0 result,
+and the mic sub-device start failure is the microphone half of the same problem.
+**Resolve by running the probe from Terminal and clicking Allow on both prompts** (see
+"Running the spike" below), then update this table with the result. Until that is done, do not
+conclude anything about tap audio fidelity.
+
+### Two implementation facts the spike bought (both cost a crash to learn)
+
+1. **The IOProc block must be created in a `nonisolated` context.** A closure formed inside a
+   `@main` type's `main()` inherits `MainActor` isolation; Swift 6 then traps
+   (`_dispatch_assert_queue_fail`) the instant the HAL calls it on its realtime IO thread.
+   Build the block from a free `nonisolated` function and hand it state via an
+   `@unchecked Sendable` class. This will bite the daemon identically.
+2. **Read the crash report, not the exit code.** These failures surface as bare SIGTRAP
+   (exit 133) with no stderr; `~/Library/Logs/DiagnosticReports/*.ips` has the real story.
+
+### Running the spike
+
+```
+swift build -c release
+./.build/release/scribe-capture-probe [--tap-only|--mic-only] <some-audio-file.wav>
+```
+
+Run it **from Terminal**, not from an agent shell, so the TCC prompts actually appear.
+Anything still marked VERIFY below is unconfirmed; update this spec with what you find,
+**including negative results.**
 
 Prior art worth reading before writing a line:
 - **Hyprnote** — open source (Rust/Tauri), solved exactly this problem in public.

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.alexisrichard.scribe.capture-probe</string>
+	<key>CFBundleName</key>
+	<string>scribe-capture-probe</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>The scribe capture probe records a short microphone sample to verify dual-track meeting capture works on this Mac.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>The scribe capture probe taps a test process's audio output to verify meeting capture works on this Mac.</string>
+</dict>
+</plist>
