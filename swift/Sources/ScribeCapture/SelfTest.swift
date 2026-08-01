@@ -21,6 +21,14 @@ enum SelfTest {
         }
         Log.fileURL = config.log
 
+        // Never run a second capture on top of a live meeting.
+        if let state = try? Data(contentsOf: config.recordingState),
+           let json = try? JSONSerialization.jsonObject(with: state) as? [String: Any],
+           json["recording"] as? Bool == true {
+            print("self-test: a recording is in progress — refusing to open a second capture")
+            exit(6)
+        }
+
         let family = CoreAudioHelpers.processObjects(inFamily: bundleID)
         print("self-test: \(bundleID) -> \(family.count) audio process object(s)")
         for object in family {
@@ -61,7 +69,13 @@ enum SelfTest {
         print("  mic: \(result.micSilent ? "SILENT ✗ (microphone permission?)" : "carries audio ✓")")
         print("  tap: \(result.sysSilent ? "SILENT ✗ (system audio permission, or app not playing?)" : "carries audio ✓")")
         if let writeError = result.writeError { print("  write error: \(writeError)") }
-        print("  files: \(directory.path)")
+        // The temp capture is real microphone audio; do not leave it lying
+        // around outside the retention model.
+        if CommandLine.arguments.contains("--keep") {
+            print("  files: \(directory.path)")
+        } else {
+            try? FileManager.default.removeItem(at: directory)
+        }
         exit(result.micSilent || result.sysSilent ? 5 : 0)
     }
 }

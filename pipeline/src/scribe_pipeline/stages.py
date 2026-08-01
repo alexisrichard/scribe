@@ -122,19 +122,8 @@ def transcribe(cfg: Config, job: Job) -> dict:
     is not confident, the configured default stands.
     """
     meta = job.meta()
-    language = meta["language"]
-    detected = None
-    if meta.get("language_source") == "default":
-        from .language import LanguageDetectionError, detect_language
-        primary = job.path / meta["tracks"][0]["file"]
-        try:
-            language, scores = detect_language(cfg, primary)
-            detected = {"language": language, "scores": scores}
-            log.info("%s: language detected as %s (meta had default %s)",
-                     job.id, language, meta["language"])
-        except LanguageDetectionError as e:
-            log.info("%s: detection inconclusive (%s); keeping default %s",
-                     job.id, e, meta["language"])
+    job.work.mkdir(exist_ok=True)
+    language, detected = _resolve_language(cfg, job, meta)
     locale = cfg.locale_for(language)
     durations = (job.stage_result("probe") or {}).get("durations_s", {})
     job.work.mkdir(exist_ok=True)
@@ -166,6 +155,65 @@ def transcribe(cfg: Config, job: Job) -> dict:
 
     return {"locale": locale, "language": language, "tracks": stats,
             **({"detected": detected} if detected else {})}
+
+
+def _resolve_language(cfg: Config, job: Job, meta: dict) -> tuple[str, dict | None]:
+    """Pin the language for this job.
+
+    `language_source == "default"` means the capture side only knew the
+    configured default (the daemon cannot know what language a meeting will be
+    in), so run the measured detection. Three properties matter here:
+
+    * **Idempotent** — the decision is cached in work/language.json, so a
+      resumed job cannot re-detect and end up transcribing its two tracks in
+      different languages.
+    * **Fail-open** — detection is an enhancer. Any failure keeps the configured
+      default; a job must never land in failed/ because a probe broke.
+    * **Durable** — a confident detection is written back into meta.json, so the
+      archived record agrees with the archived transcript.
+    """
+    cached_path = job.work / "language.json"
+    if cached_path.exists():
+        cached = read_json(cached_path)
+        return cached["language"], cached.get("detected")
+
+    language = meta["language"]
+    detected = None
+    if meta.get("language_source") == "default":
+        from .language import LanguageDetectionError, detect_language
+
+        # Prefer the track most likely to contain speech. On a dual-track mac
+        # job the mic is *your* voice — in a listen-mostly meeting it may hold
+        # almost nothing, which is exactly when detection matters most.
+        durations = (job.stage_result("probe") or {}).get("durations_s", {})
+        order = sorted(meta["tracks"],
+                       key=lambda track: durations.get(track["role"], 0.0),
+                       reverse=True)
+        order.sort(key=lambda track: 0 if track["role"] == "sys" else 1)
+        for track in order:
+            try:
+                language, scores = detect_language(cfg, job.path / track["file"])
+                detected = {"language": language, "scores": scores, "track": track["role"]}
+                log.info("%s: language detected as %s from %s (meta had default %s)",
+                         job.id, language, track["role"], meta["language"])
+                break
+            except LanguageDetectionError as e:
+                log.info("%s: detection inconclusive on %s (%s)", job.id, track["role"], e)
+            except Exception as e:  # noqa: BLE001 — enhancer, never fails the job
+                log.warning("%s: detection failed on %s (%s)", job.id, track["role"], e)
+        if detected is None:
+            language = meta["language"]
+            log.info("%s: keeping configured default %s", job.id, language)
+
+    atomic_write_json(cached_path, {"language": language, "detected": detected})
+
+    if detected is not None and language != meta["language"]:
+        # Re-pin the durable record too, or archive/meta.json permanently
+        # contradicts archive/transcript.json and the vault note.
+        updated = {**meta, "language": language, "language_source": "detected"}
+        atomic_write_json(job.meta_path, updated)
+        log.info("%s: meta.json re-pinned to %s", job.id, language)
+    return language, detected
 
 
 # --- 3b. diarize -------------------------------------------------------------

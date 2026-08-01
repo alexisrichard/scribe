@@ -147,9 +147,19 @@ final class MenuBarController: NSObject {
     /// System audio capture fails silently when unauthorized, so make the
     /// settings pane one click away.
     @objc private func openPermissions() {
-        let url = URL(string:
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
-        NSWorkspace.shared.open(url)
+        // Both panes matter: the daemon needs Microphone AND system audio, and
+        // either failing is silent.
+        let panes = [
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+        ]
+        let opened = panes.compactMap(URL.init(string:)).filter { NSWorkspace.shared.open($0) }
+        if opened.isEmpty {
+            Log.warn("could not open privacy settings")
+            Notifications.post(title: "scribe",
+                               body: "Open System Settings → Privacy & Security → "
+                                   + "Screen & System Audio Recording, and Microphone.")
+        }
     }
 
     @objc private func quit() {

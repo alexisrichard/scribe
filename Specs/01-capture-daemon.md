@@ -47,8 +47,15 @@ Two consequences, both implemented:
 
 1. **The tap covers the whole family.** Collect every audio process object whose
    bundle id equals the app's or starts with `<app>.`, and pass the array to
-   `CATapDescription(stereoMixdownOfProcesses:)`. Still scoped to that one app —
-   Spotify never leaks into `sys.wav`.
+   `CATapDescription(stereoMixdownOfProcesses:)`. The blocklist is applied here
+   too, not only to the trigger.
+
+   **Consent consequence, stated plainly:** the tap is scoped to one app, so a
+   separate app (Spotify, system alerts) never reaches `sys.wav` — but for a
+   *browser* the family is every tab. A YouTube video playing in another Chrome
+   tab during a Meet call IS captured and transcribed. There is no way around
+   this while the meeting itself is a browser tab; be aware of it when a call is
+   recorded, and use the panic hotkey if something private plays.
 2. **The allowlist matches families too.** It is
    `com.google.Chrome.helper` that holds the microphone, never
    `com.google.Chrome`, so exact-match allowlisting means **the trigger never
@@ -59,13 +66,35 @@ Two consequences, both implemented:
 Verified with the production `CaptureEngine`:
 `ScribeCapture --self-test com.google.Chrome 12` → mic ✓, tap ✓.
 
+**VERIFY — Safari is not covered by the prefix rule.** Safari renders and
+captures audio in `com.apple.WebKit.GPU`, which neither equals
+`com.apple.Safari` nor starts with `com.apple.Safari.`. If that holds, the
+trigger never fires for Safari and a Safari tap is silent — the same bug class,
+unfixed. Confirm with `scribe-capture-probe --list-processes` while a Safari tab
+plays audio, and if confirmed add a family-alias map to config
+(`com.apple.Safari` → also match `com.apple.WebKit.`). Chrome is the daily
+driver, so this is not blocking, but do not assume Safari works.
+
 ### Never trust "the tap started" — measure the samples
 
 Both this bug and the TCC bug below present identically: success everywhere, and
 silence on disk. The daemon therefore measures peak amplitude per track and
 records digital silence in `meta.json` notes plus a notification, and
-`--self-test <bundle-id> [seconds]` exists to check any app on demand. Use it
-before trusting a new meeting app for the first time.
+`--self-test <bundle-id> [seconds]` exists to check any app on demand.
+
+**Run it as the app, not from a shell**, or it proves nothing about the daemon:
+TCC grants attach to the *responsible* process, so a shell run is judged under
+Terminal's grants (which are usually broader) and can pass while the daemon
+still records silence.
+
+```
+open -a ScribeCapture --args --self-test com.google.Chrome 12   # correct
+./ScribeCapture --self-test com.google.Chrome 12                # Terminal's grants
+```
+
+Results go to `~/.local/state/scribe/capture.log`. It refuses to run while a
+real recording is in progress, and deletes its temporary capture unless
+`--keep` is passed.
 
 ### TCC is per responsible process — this is why D-16 exists
 

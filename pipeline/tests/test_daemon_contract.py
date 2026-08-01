@@ -44,14 +44,6 @@ class TestDaemonMetaValidates:
     def test_live_capture_meta(self):
         jsonschema.validate(daemon_meta(), _load_schema())
 
-    def test_daemon_declares_default_language_so_pipeline_detects(self):
-        """The daemon cannot know a meeting's language; it must say 'default'
-        so the transcribe stage runs measured detection (D-20) instead of
-        transcribing an English meeting with the French default pinned."""
-        meta = daemon_meta()
-        assert meta["language_source"] == "default"
-        jsonschema.validate(meta, _load_schema())
-
     def test_recovered_capture_meta(self):
         jsonschema.validate(
             daemon_meta(time_source="derived-from-mtime",
@@ -79,13 +71,20 @@ class TestDaemonSourceMatchesSchema:
     """Catch drift at its source: the literals in the Swift file must be values
     the schema accepts, without needing a Mac recording to find out."""
 
-    def test_language_source_literal_is_in_enum(self):
+    def test_language_source_literal_is_default(self):
+        """Asserts the SOURCE, not a fixture: the daemon cannot know a meeting's
+        language, so it must declare 'default' — that is what makes the pipeline
+        run detection instead of transcribing English as French. Reverting
+        JobWriter.swift to "user" must fail this test."""
         source = DAEMON_SOURCE.read_text()
         match = re.search(r'"language_source":\s*"(\w+)"', source)
         assert match, "language_source literal not found in JobWriter.swift"
         allowed = _load_schema()["properties"]["language_source"]["enum"]
         assert match.group(1) in allowed, (
             f'JobWriter writes language_source="{match.group(1)}", schema allows {allowed}')
+        assert match.group(1) == "default", (
+            f'JobWriter must declare "default" so the pipeline detects the '
+            f'language; it declares "{match.group(1)}"')
 
     def test_time_source_literals_are_in_enum(self):
         source = DAEMON_SOURCE.read_text()

@@ -102,3 +102,81 @@ class TestTimeSource:
         job = make_job(cfg, meta_overrides={"time_source": "exact"})
         _, text = render_note(cfg, job, job.meta(), [], None)
         assert "time_source" not in text
+
+
+class TestTranscribeLanguageResolution:
+    """The `language_source == "default"` path: idempotent, fail-open, durable."""
+
+    def _job(self, cfg, **meta_overrides):
+        from tests.conftest import make_job
+        job = make_job(cfg, meta_overrides={"language_source": "default", **meta_overrides})
+        job.mark_stage("probe", durations_s={"mic": 100.0, "sys": 3000.0})
+        return job
+
+    def test_detects_and_repins_meta_durably(self, cfg, monkeypatch):
+        import scribe_pipeline.stages as stages
+        monkeypatch.setattr(stages, "_load_schema", lambda: {})
+        monkeypatch.setattr(language_mod, "detect_language",
+                            lambda c, path: ("en", {"en": {"mean_confidence": 0.9}}))
+        job = self._job(cfg)
+        job.work.mkdir(exist_ok=True)
+        language, detected = stages._resolve_language(cfg, job, job.meta())
+        assert language == "en"
+        # the durable record must agree with what was actually transcribed
+        assert job.meta()["language"] == "en"
+        assert job.meta()["language_source"] == "detected"
+        assert detected["track"] == "sys"   # the far end, not the user's mic
+
+    def test_is_idempotent_across_resume(self, cfg, monkeypatch):
+        """A resumed job must not re-detect and transcribe its two tracks in
+        different languages."""
+        import scribe_pipeline.stages as stages
+        calls = []
+
+        def once(c, path):
+            calls.append(path)
+            return ("en", {})
+        monkeypatch.setattr(language_mod, "detect_language", once)
+        job = self._job(cfg)
+        job.work.mkdir(exist_ok=True)
+        stages._resolve_language(cfg, job, job.meta())
+        stages._resolve_language(cfg, job, job.meta())   # resume
+        assert len(calls) == 1
+
+    def test_tool_failure_keeps_default_instead_of_failing_the_job(self, cfg, monkeypatch):
+        import scribe_pipeline.stages as stages
+        from scribe_pipeline.util import ToolError
+
+        def boom(c, path):
+            raise ToolError("ffmpeg exploded")
+        monkeypatch.setattr(language_mod, "detect_language", boom)
+        job = self._job(cfg)
+        job.work.mkdir(exist_ok=True)
+        language, detected = stages._resolve_language(cfg, job, job.meta())
+        assert language == "fr" and detected is None      # configured default stands
+        assert job.meta()["language_source"] == "default"  # meta untouched
+
+    def test_falls_back_to_other_track_when_first_is_inconclusive(self, cfg, monkeypatch):
+        import scribe_pipeline.stages as stages
+        seen = []
+
+        def only_mic_works(c, path):
+            seen.append(path.name)
+            if path.name == "sys.wav":
+                raise LanguageDetectionError("not enough signal")
+            return ("en", {})
+        monkeypatch.setattr(language_mod, "detect_language", only_mic_works)
+        job = self._job(cfg)
+        job.work.mkdir(exist_ok=True)
+        language, detected = stages._resolve_language(cfg, job, job.meta())
+        assert seen == ["sys.wav", "mic.wav"]
+        assert language == "en" and detected["track"] == "mic"
+
+    def test_user_pinned_language_is_never_second_guessed(self, cfg, monkeypatch):
+        import scribe_pipeline.stages as stages
+        monkeypatch.setattr(language_mod, "detect_language",
+                            lambda c, p: pytest.fail("must not detect a user-pinned job"))
+        job = self._job(cfg, language_source="user")
+        job.work.mkdir(exist_ok=True)
+        language, _ = stages._resolve_language(cfg, job, job.meta())
+        assert language == "fr"

@@ -28,6 +28,8 @@ final class RecordingController {
     private var watchdog: Timer?
     private var lastFrameCount: AVAudioFramePosition = 0
     private var stalledSince: Date?
+    private var sysQuietSince: Date?
+    private var warnedTapLost = false
     private var instanceLock: Int32 = -1
 
     static let ownerMarker = ".scribe-capture-owner"
@@ -78,13 +80,13 @@ final class RecordingController {
             self.staging = staging
             self.jobID = jobID
             self.target = target
-            try engine.start(target: target, directory: staging)
+            try engine.start(target: target, directory: staging, blocklist: config.blocklist)
             writeRecordingState(recording: true, jobID: jobID)
             startHeartbeat()
             startWatchdog()
             if manual { monitor.noteManualStart(target) }
             delegate?.recordingStateChanged(isRecording: true, since: engine.startedAt)
-            notify("Recording started", target.bundleID)
+            notify("Recording started", appName(for: target.appBundleID) ?? target.appBundleID)
         } catch {
             Log.error("capture failed to start: \(error.localizedDescription)")
             if let staging { JobWriter.discard(staging: staging) }
@@ -276,6 +278,8 @@ final class RecordingController {
         watchdog?.invalidate()
         lastFrameCount = 0
         stalledSince = nil
+        sysQuietSince = nil
+        warnedTapLost = false
         let timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkProgress() }
         }
@@ -291,6 +295,23 @@ final class RecordingController {
             endCapture(manual: true)
             return
         }
+        // The tap can die mid-meeting when the app replaces the helper that
+        // renders audio; the process list was a snapshot taken at start.
+        if engine.currentSysPeak > 0 {
+            sysQuietSince = nil
+            engine.resetSysWindowPeak()
+        } else if let quiet = sysQuietSince {
+            if !warnedTapLost, Date().timeIntervalSince(quiet) >= 120 {
+                warnedTapLost = true
+                Log.error("tap has carried no audio for 2 minutes — helper restarted?")
+                notify("scribe: lost the meeting audio",
+                       "No audio from the app for 2 minutes. Stop and restart the recording "
+                     + "if the call is still going.")
+            }
+        } else {
+            sysQuietSince = Date()
+        }
+
         let frames = engine.currentFrameCount
         if frames > lastFrameCount {
             lastFrameCount = frames

@@ -53,7 +53,7 @@ final class AudioProcessMonitor {
     /// After an explicit stop/discard, refuse to re-arm on the SAME process
     /// until it actually releases the mic. Without this the panic button
     /// silently starts a new recording one debounce later (review B2).
-    private var suppressedPID: pid_t?
+    private var suppressedApp: String?
 
     init(config: Config) {
         self.config = config
@@ -134,7 +134,11 @@ final class AudioProcessMonitor {
             // says so (or when the app quits, handled by the controller).
             if activeMode == .manual { return }
             // Recording: watch for sustained release.
-            let stillHolding = holders.contains { $0.pid == active.pid }
+            // Identity is the APP, never the helper pid: Chrome replaces the
+            // helper that holds the mic (renderer restart, window change), and
+            // pid comparison would read that as the meeting ending — splitting
+            // one call into two jobs with a gap in the middle.
+            let stillHolding = holders.contains { $0.appBundleID == active.appBundleID }
             if stillHolding {
                 releasedSince = nil
             } else if let since = releasedSince {
@@ -147,7 +151,7 @@ final class AudioProcessMonitor {
                 }
             } else {
                 releasedSince = now
-                Log.info("\(active.bundleID) released the mic; \(Int(config.stopDebounceS))s debounce")
+                Log.info("\(active.appBundleID) released the mic; \(Int(config.stopDebounceS))s debounce")
             }
             return
         }
@@ -156,24 +160,24 @@ final class AudioProcessMonitor {
         guard let holder = holders.first else {
             candidate = nil
             candidateSince = nil
-            suppressedPID = nil     // everyone let go; re-arm for next time
+            suppressedApp = nil     // everyone let go; re-arm for next time
             return
         }
-        if let suppressedPID, holders.contains(where: { $0.pid == suppressedPID }) {
+        if let suppressedApp, holders.contains(where: { $0.appBundleID == suppressedApp }) {
             // The app the user explicitly stopped still holds the mic. Stay off.
             candidate = nil
             candidateSince = nil
             return
         }
-        suppressedPID = nil
-        if candidate?.pid != holder.pid {
+        suppressedApp = nil
+        if candidate?.appBundleID != holder.appBundleID {
             candidate = holder
             candidateSince = now
-            Log.info("\(holder.bundleID) took the mic; \(Int(config.startDebounceS))s debounce")
+            Log.info("\(holder.appBundleID) took the mic (\(holder.bundleID)); \(Int(config.startDebounceS))s debounce")
             return
         }
         if let since = candidateSince, now.timeIntervalSince(since) >= config.startDebounceS {
-            Log.info("start confirmed for \(holder.bundleID)")
+            Log.info("start confirmed for \(holder.appBundleID)")
             active = holder
             candidate = nil
             candidateSince = nil
@@ -190,7 +194,7 @@ final class AudioProcessMonitor {
             self.candidate = nil
             self.candidateSince = nil
             self.releasedSince = nil
-            self.suppressedPID = nil
+            self.suppressedApp = nil
         }
     }
 
@@ -198,7 +202,7 @@ final class AudioProcessMonitor {
     /// being captured until it releases the mic (review B2).
     func noteManualStop() {
         queue.async {
-            self.suppressedPID = self.active?.pid
+            self.suppressedApp = self.active?.appBundleID
             self.active = nil
             self.activeMode = .automatic
             self.candidate = nil

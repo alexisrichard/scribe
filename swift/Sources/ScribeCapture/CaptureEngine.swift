@@ -33,6 +33,7 @@ final class CaptureSink: @unchecked Sendable {
     // no error (spike finding). Measured, not assumed.
     var micPeak: Float = 0
     var sysPeak: Float = 0
+    var sysWindowPeak: Float = 0
     var writeError: String?
     let tapBufferIndex: Int
 
@@ -82,7 +83,7 @@ final class CaptureEngine {
     private var sampleRate: Double = 48_000
 
     /// Starts capture into `directory`, producing mic.wav and sys.wav.
-    func start(target: AudioProcess, directory: URL) throws {
+    func start(target: AudioProcess, directory: URL, blocklist: [String] = []) throws {
         precondition(!isRunning)
 
         guard let inputDevice = CoreAudioHelpers.defaultInputDevice(),
@@ -98,6 +99,13 @@ final class CaptureEngine {
         //    notifications) never reaches sys.wav, which is what a BlackHole
         //    setup gets wrong.
         var targets = CoreAudioHelpers.processObjects(inFamily: target.appBundleID)
+            .filter { object in
+                // The blocklist wins here as well as on the trigger, or a
+                // process the user explicitly excluded would still be recorded.
+                guard let own = CoreAudioHelpers.string(object, kAudioProcessPropertyBundleID)
+                else { return true }
+                return !blocklist.contains { CoreAudioHelpers.bundleID(own, belongsTo: $0) }
+            }
         if !targets.contains(target.objectID) { targets.append(target.objectID) }
         Log.info("tapping \(targets.count) process object(s) of \(target.appBundleID)")
         let description = CATapDescription(stereoMixdownOfProcesses: targets)
@@ -219,6 +227,12 @@ final class CaptureEngine {
     /// the only mid-flight read in the design.
     var currentFrameCount: AVAudioFramePosition { sink?.micFrames ?? 0 }
     var currentWriteError: String? { sink?.writeError }
+    /// Rolling peak of the tap track since the last reset. The watchdog uses it
+    /// to notice the far end going silent mid-meeting — a helper process can be
+    /// replaced after the tap was built, and the start-time process list is a
+    /// snapshot. `stop()`'s all-recording peak cannot see that.
+    var currentSysPeak: Float { sink?.sysWindowPeak ?? 0 }
+    func resetSysWindowPeak() { sink?.sysWindowPeak = 0 }
 
     struct Result {
         let micURL: URL
@@ -307,6 +321,7 @@ nonisolated func makeCaptureBlock(_ sink: CaptureSink) -> AudioDeviceIOBlock {
               frames: &sink.micFrames, peak: &sink.micPeak, sink: sink)
         write(bufferList[sink.tapBufferIndex], to: sink.sysFile, format: sink.sysFormat,
               frames: &sink.sysFrames, peak: &sink.sysPeak, sink: sink)
+        if sink.sysPeak > sink.sysWindowPeak { sink.sysWindowPeak = sink.sysPeak }
     }
 }
 
