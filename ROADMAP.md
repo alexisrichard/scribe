@@ -10,7 +10,7 @@ use and the hardware is not even bought.
 
 ---
 
-## Phase 0 — Vault and sync
+## Phase 0 — Vault and sync ⬜ NOT STARTED (needs VPS access; the vault folder exists locally)
 **Spec:** `Specs/03-vault-sync.md`
 
 - CouchDB + Caddy on the Hetzner VPS
@@ -26,7 +26,7 @@ still slack in the calendar.
 
 ---
 
-## Phase 1 — Pipeline worker — **DONE 2026-07-27**
+## Phase 1 — Pipeline worker ✅ BUILT (2026-07-27) — **DONE 2026-07-27**
 **Spec:** `Specs/02-pipeline-worker.md`
 
 - [x] launchd worker, directory state machine, resumability
@@ -49,7 +49,7 @@ noise, several speakers. Better than clean test audio for finding where `large-v
 
 ---
 
-## Phase 2 — Capture daemon
+## Phase 2 — Capture daemon ✅ BUILT (2026-08-01), pending a real-meeting Definition of Done
 **Spec:** `Specs/01-capture-daemon.md`
 
 - Bundle ID + signing identity **first**

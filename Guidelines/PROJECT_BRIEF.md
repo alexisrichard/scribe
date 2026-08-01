@@ -44,40 +44,43 @@ full `large-v3` over `large-v3-turbo`.
 
 ## Current state
 
-**As of 2026-07-27 (evening): Phase 1 built, deployed, and verified. Phases 0, 2, 3 not started.**
+**As of 2026-08-01: Phases 1 and 2 built and running. Phase 0 (vault sync) not started.**
 
-- **Pipeline worker is live**: launchd agent `com.alexisrichard.scribe.worker` watches
-  `~/Scribe/inbox/`, 51 unit tests green, every Definition-of-Done item in
-  `Specs/02-pipeline-worker.md` demonstrated on real runs (including crash-resume, fail-closed
-  archive verification, and a truncation bug found by adversarial review and fixed).
-- **Engine decision changed**: Apple SpeechAnalyzer instead of whisper.cpp — see **D-17**
-  (supersedes D-09; no VAD stage, no downsample). Verified ~14× realtime on short clips,
-  ~5× on real hour-long audio. **Real-audio test (2026-07-31)**: two ~1 h phone-recorded
-  meetings (fr thick accent / en Italian accent) transcribed very readably, mean word
-  confidence 0.90; systematic weakness is proper nouns and jargon — glossary seeded from
-  the observed misses. Alexis to give the final quality verdict.
-- **Helpers built**: `scribe-transcribe` (SpeechAnalyzer CLI) and `scribe-cal` (EventKit CLI),
-  both in `swift/`. `bootstrap.sh` reproduces the whole stack on a fresh Mac.
-- **Two deployment gotchas encoded in bootstrap.sh** (don't undo): runtime installs outside
-  `~/Documents` (launchd + TCC), and the project wheel is force-reinstalled (uv caches by
-  version).
-- One demo job end-to-end in `~/Scribe/done/`, its note in `~/Documents/Vault/Meetings/2026/`.
+Working end to end on this Mac, unattended:
 
-Next: **Phase 0 (vault + sync)** needs Alexis present (VPS access, passphrases, iPhone). Then
-Phase 2, the capture daemon — still the highest-uncertainty component; nothing in
-`Specs/01-capture-daemon.md` verified against macOS 26.5.1 yet.
+- **Capture daemon** — `ScribeCapture.app` (menu bar, `com.alexisrichard.scribe`, signed with a
+  stable Apple Development identity). Core Audio process taps are **proven** on macOS 26.6:
+  tap + mic through one aggregate device, both tracks from a single IOProc, sample-aligned by
+  construction. Auto-trigger on mic acquisition by an allowlisted app, both-edge debounce,
+  panic hotkey ⌃⌥⌘D, crash recovery.
+- **Pipeline worker** — launchd agent, verified on real French and English meetings. Apple
+  SpeechAnalyzer (D-17), measured language detection with a confidence floor (D-20),
+  single-track diarization, checksum-verified Opus archive, retention with dry-run default.
+- **Vault** — `~/Documents/Vault/Neverhack`. Raw transcripts land buried in
+  `_scribe/transcripts/`; the visible layer is LLM-treated notes owned by the NeverHack
+  project (D-19). No LiveSync yet.
 
-## Key commands
+**Proven by real runs:** a Chrome capture produced a job folder that the pipeline transcribed
+and published automatically; two real 50-minute meetings (French, thick accent; English,
+Italian accent) transcribed and diarized.
 
-```bash
-scribe status                      # recording state, queue depths, failures
-scribe process <wav> [--run]       # manually enqueue (also --mic X --sys Y)
-scribe worker                      # drain the inbox (launchd runs this)
-scribe retention [--apply]         # audio expiry; dry-run by default
-./bootstrap.sh                     # full stack from a fresh checkout
-python3 scripts/make_test_audio.py <dir>   # synthetic French test corpus
-cd pipeline && uv run pytest       # unit tests
-```
+### The one thing still unproven
+
+**No real meeting has been captured by the daemon end to end.** The Definition of Done in
+`Specs/01` needs a genuine call: both tracks non-silent, a clap landing at the same offset in
+both files, a fully-muted meeting still producing a job, and an AirPods switch mid-call not
+splitting it. Run `open -a ScribeCapture --args --self-test com.google.Chrome 12` before
+trusting a new meeting app.
+
+### Known gaps, in priority order
+
+1. Device change mid-recording is **detected, not handled** — a watchdog finalizes the job and
+   notifies after 20 s of silence; the spec's preferred "rebuild the aggregate and continue" is
+   not built. The AirPods test will say how urgent this is.
+2. Safari's audio family is **unverified** (`[capture.families]` ships a
+   `com.apple.WebKit` guess). Chrome is the daily driver.
+3. Phase 0 (CouchDB + LiveSync + restic) not started — needs VPS access and passphrases.
+4. `scribe-cal` calendar access is not granted, so notes render untitled.
 
 ## Consent
 
