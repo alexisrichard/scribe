@@ -34,9 +34,12 @@ final class CaptureSink: @unchecked Sendable {
     var micPeak: Float = 0
     var sysPeak: Float = 0
     var writeError: String?
+    let tapBufferIndex: Int
 
     init(micFile: AVAudioFile, sysFile: AVAudioFile,
-         micFormat: AVAudioFormat, sysFormat: AVAudioFormat) {
+         micFormat: AVAudioFormat, sysFormat: AVAudioFormat,
+         tapBufferIndex: Int) {
+        self.tapBufferIndex = tapBufferIndex
         self.micFile = micFile
         self.sysFile = sysFile
         self.micFormat = micFormat
@@ -51,6 +54,7 @@ enum CaptureError: LocalizedError {
     case ioProc(OSStatus)
     case start(OSStatus)
     case fileCreate(String)
+    case unexpectedStreamLayout([Int])
 
     var errorDescription: String? {
         switch self {
@@ -60,6 +64,7 @@ enum CaptureError: LocalizedError {
         case .ioProc(let s): return "AudioDeviceCreateIOProcIDWithBlock failed (\(s))"
         case .start(let s): return "AudioDeviceStart failed (\(s)) — is microphone access permitted?"
         case .fileCreate(let m): return "cannot create output file: \(m)"
+        case .unexpectedStreamLayout(let l): return "unexpected aggregate input layout \(l) — refusing to record rather than mis-route tracks"
         }
     }
 }
@@ -121,16 +126,43 @@ final class CaptureEngine {
         }
         aggregateID = aggregate
 
-        // 3. Output files at the device rate — never 16 kHz; the pipeline
+        // 3. Verify the aggregate's INPUT stream layout before trusting buffer
+        //    indices. The spike proved the shape for one configuration (mono
+        //    built-in mic + stereo tap = 2 buffers); a stereo USB interface
+        //    yields [mic L][mic R][tap] and blind indexing would write the
+        //    mic's right channel into sys.wav and drop the meeting entirely,
+        //    with the silence detector none the wiser (review M1).
+        let layout = CoreAudioHelpers.inputBufferLayout(aggregateID)
+        guard layout.count >= 2, let tapChannels = layout.last else {
+            cleanup()
+            throw CaptureError.unexpectedStreamLayout(layout)
+        }
+        // Mic buffers are everything before the tap; the tap is the last entry
+        // because it is appended to the aggregate after the sub-device.
+        let micBufferCount = layout.count - 1
+        let micChannels = layout[0]
+        guard micBufferCount >= 1, micChannels >= 1, tapChannels >= 1 else {
+            cleanup()
+            throw CaptureError.unexpectedStreamLayout(layout)
+        }
+        Log.info("aggregate input layout: \(layout) (mic buffers 0..<\(micBufferCount), tap at \(micBufferCount))")
+
+        // 4. Output files at the device rate — never 16 kHz; the pipeline
         //    downsamples for transcription and the originals go to the archive.
-        let micFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
-        let sysFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
+        let micFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate,
+                                      channels: AVAudioChannelCount(micChannels))!
+        let sysFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate,
+                                      channels: AVAudioChannelCount(tapChannels))!
         let settings: (AVAudioFormat) -> [String: Any] = { format in
             [AVFormatIDKey: kAudioFormatLinearPCM,
              AVSampleRateKey: format.sampleRate,
              AVNumberOfChannelsKey: format.channelCount,
-             AVLinearPCMBitDepthKey: 32,
-             AVLinearPCMIsFloatKey: true,
+             // Int16, not float32: float32 costs ~2 GB/meeting-hour and RIFF's
+             // 32-bit chunk size wraps at ~3.1 h, silently corrupting long
+             // recordings. Int16 at 48 kHz is archive-grade and the pipeline
+             // re-encodes to Opus anyway (review M6).
+             AVLinearPCMBitDepthKey: 16,
+             AVLinearPCMIsFloatKey: false,
              AVLinearPCMIsNonInterleaved: false]
         }
         let micURL = directory.appendingPathComponent("mic.wav")
@@ -147,10 +179,11 @@ final class CaptureEngine {
             throw CaptureError.fileCreate(error.localizedDescription)
         }
         let sink = CaptureSink(micFile: micFile, sysFile: sysFile,
-                               micFormat: micFormat, sysFormat: sysFormat)
+                               micFormat: micFormat, sysFormat: sysFormat,
+                               tapBufferIndex: micBufferCount)
         self.sink = sink
 
-        // 4. One IOProc for both streams. The block MUST be built nonisolated —
+        // 5. One IOProc for both streams. The block MUST be built nonisolated —
         //    a closure formed in an actor-isolated context traps on the HAL's
         //    realtime thread under Swift 6 (spike finding, cost a SIGTRAP).
         var proc: AudioDeviceIOProcID?
@@ -174,6 +207,12 @@ final class CaptureEngine {
         self.directory = directory
         Log.info("capture started: \(target.bundleID) -> \(directory.lastPathComponent) @ \(Int(sampleRate)) Hz")
     }
+
+    /// Live progress, for the controller's stall watchdog. Reading these while
+    /// the IO thread writes is benign (monotonic counter, single writer) and is
+    /// the only mid-flight read in the design.
+    var currentFrameCount: AVAudioFramePosition { sink?.micFrames ?? 0 }
+    var currentWriteError: String? { sink?.writeError }
 
     struct Result {
         let micURL: URL
@@ -205,7 +244,9 @@ final class CaptureEngine {
             sysURL: directory.appendingPathComponent("sys.wav"),
             startedAt: startedAt,
             endedAt: endedAt,
-            duration: duration > 0 ? duration : endedAt.timeIntervalSince(startedAt),
+            // Frames only. Falling back to wall clock made a disk-full capture
+            // look like a full-length meeting (review M2).
+            duration: duration,
             sampleRate: sampleRate,
             // Digital silence, not "quiet": all-zero samples mean the tap or mic
             // was never actually permitted (spike: TCC fails silently).
@@ -223,6 +264,13 @@ final class CaptureEngine {
     }
 
     private func cleanup() {
+        // Roll the IOProc back too, or a failed start leaks it along with two
+        // open files until the next attempt.
+        if let procID, aggregateID != kAudioObjectUnknown {
+            AudioDeviceDestroyIOProcID(aggregateID, procID)
+        }
+        procID = nil
+        sink = nil
         if aggregateID != kAudioObjectUnknown {
             AudioHardwareDestroyAggregateDevice(aggregateID)
             aggregateID = kAudioObjectUnknown
@@ -240,13 +288,18 @@ nonisolated func makeCaptureBlock(_ sink: CaptureSink) -> AudioDeviceIOBlock {
     { _, inInputData, _, _, _ in
         let bufferList = UnsafeMutableAudioBufferListPointer(
             UnsafeMutablePointer(mutating: inInputData))
-        // Stream order follows the aggregate's composition: sub-device (mic)
-        // first, then the tap. Guard anyway — a device change could reshape it.
-        guard bufferList.count >= 2 else { return }
-
+        // Indices were derived from the aggregate's verified stream layout at
+        // start(); if the list reshapes under us (device change), record the
+        // anomaly rather than writing one track into the other's file.
+        guard bufferList.count == sink.tapBufferIndex + 1 else {
+            if sink.writeError == nil {
+                sink.writeError = "audio stream layout changed mid-recording (\(bufferList.count) buffers)"
+            }
+            return
+        }
         write(bufferList[0], to: sink.micFile, format: sink.micFormat,
               frames: &sink.micFrames, peak: &sink.micPeak, sink: sink)
-        write(bufferList[1], to: sink.sysFile, format: sink.sysFormat,
+        write(bufferList[sink.tapBufferIndex], to: sink.sysFile, format: sink.sysFormat,
               frames: &sink.sysFrames, peak: &sink.sysPeak, sink: sink)
     }
 }
@@ -267,6 +320,11 @@ private nonisolated func write(_ buffer: AudioBuffer, to file: AVAudioFile,
     pcm.frameLength = AVAudioFrameCount(frameCount)
     let destination = pcm.floatChannelData!
     let writableChannels = min(channels, Int(format.channelCount))
+    // Any channel we do not fill must be explicitly silent, not whatever the
+    // fresh allocation happened to contain.
+    for channel in writableChannels..<Int(format.channelCount) {
+        destination[channel].update(repeating: 0, count: frameCount)
+    }
     for channel in 0..<writableChannels {
         let out = destination[channel]
         for frame in 0..<frameCount {

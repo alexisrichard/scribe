@@ -83,12 +83,15 @@ final class MenuBarController: NSObject {
 
     private func startTicking(since: Date) {
         tickTimer?.invalidate()
-        tickTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.controller.isRecording else { return }
                 self.render(isRecording: true, since: since)
             }
         }
+        // .common: an open menu must not freeze the consent indicator.
+        RunLoop.main.add(timer, forMode: .common)
+        tickTimer = timer
     }
 
     // MARK: - Actions
@@ -102,11 +105,6 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func discardRecording() {
-        controller.discardCapture()
-    }
-
-    @objc func panicDiscard() {
-        guard controller.isRecording else { return }
         controller.discardCapture()
     }
 

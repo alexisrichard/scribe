@@ -111,3 +111,23 @@ enum Log {
         }
     }
 }
+
+extension CoreAudioHelpers {
+    /// Channel count per input buffer of a device, in order. Core Audio presents
+    /// each device stream as its own AudioBuffer, so this is the ground truth
+    /// the IOProc's indices must be derived from.
+    static func inputBufferLayout(_ device: AudioObjectID) -> [Int] {
+        var addr = address(kAudioDevicePropertyStreamConfiguration,
+                           scope: kAudioObjectPropertyScopeInput)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size) == noErr,
+              size > 0 else { return [] }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size),
+                                                   alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, raw) == noErr else { return [] }
+        let list = UnsafeMutableAudioBufferListPointer(
+            raw.assumingMemoryBound(to: AudioBufferList.self))
+        return list.map { Int($0.mNumberChannels) }
+    }
+}

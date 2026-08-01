@@ -48,3 +48,23 @@ models_dir = "~/.local/share/scribe/models"
 # titanet verified to separate phone room-audio voices; eres2net collapsed on
 # the same recordings. Change only with evidence.
 embedding_model = "nemo_en_titanet_small.onnx"
+
+[capture]
+# The menu bar daemon (ScribeCapture.app). Recording starts when one of these
+# apps holds the microphone (D-08) — verify bundle IDs after app updates.
+allowlist = [
+  "us.zoom.xos",
+  "com.microsoft.teams2",
+  "com.microsoft.teams",
+  "com.google.Chrome",
+  "com.apple.Safari",
+  "com.tinyspeck.slackmacgap",
+  "Cisco-Systems.Spark",
+  "com.apple.FaceTime",
+]
+# Wins over the allowlist, always. For apps that must never trigger recording.
+blocklist = []
+
+start_debounce_s = 10   # sustained mic use before committing to a job
+stop_debounce_s  = 30   # sustained release before finalizing (survives AirPods switch)
+heartbeat_s      = 30   # refresh of recording.json, the worker's gate

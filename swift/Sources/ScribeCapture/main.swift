@@ -28,6 +28,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Notifications.requestAuthorization()
 
         let controller = RecordingController(config: config)
+        guard controller.acquireInstanceLock() else {
+            presentFatal("scribe is already running. Two instances would fight over "
+                       + "in-progress recordings, so this one will exit.")
+            return
+        }
         let menuBar = MenuBarController(controller: controller)
         self.controller = controller
         self.menuBar = menuBar

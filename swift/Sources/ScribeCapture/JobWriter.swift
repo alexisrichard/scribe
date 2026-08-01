@@ -23,6 +23,7 @@ enum JobWriter {
 
     static func makeJobID(startedAt: Date) -> String {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd'T'HHmmss'Z'"
         formatter.timeZone = TimeZone(identifier: "UTC")
         let alphabet = Array("abcdefghijklmnopqrstuvwxyz0123456789")
@@ -34,7 +35,8 @@ enum JobWriter {
     @discardableResult
     static func finalize(config: Config, staging: URL, jobID: String,
                          result: CaptureEngine.Result, bundleID: String?,
-                         triggerApp: String?, notes: String?) throws -> String {
+                         triggerApp: String?, notes: String?,
+                         timeSource: String = "exact") throws -> String {
         var tracks: [[String: Any]] = []
         for (url, role, channels) in [(result.micURL, "mic", 1), (result.sysURL, "sys", 2)] {
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
@@ -54,11 +56,13 @@ enum JobWriter {
             "source": "mac",
             "started_at": iso8601(result.startedAt),
             "ended_at": iso8601(result.endedAt),
-            // The daemon owns a real clock: capture start is the true start.
-            "time_source": "exact",
+            // The daemon owns a real clock for live captures; recovery passes
+            // "derived-from-mtime" because it reconstructs times from the
+            // filesystem and must not launder a guess as fact (D-20).
+            "time_source": timeSource,
             "tracks": tracks,
             "language": config.defaultLanguage,
-            "language_source": "default",
+            "language_source": "user",
         ]
         if let bundleID { meta["bundle_id"] = bundleID }
         if let triggerApp { meta["trigger_app"] = triggerApp }
@@ -90,6 +94,7 @@ enum JobWriter {
 
     static func iso8601(_ date: Date) -> String {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
         formatter.timeZone = TimeZone(identifier: "UTC")
         return formatter.string(from: date)
@@ -111,8 +116,12 @@ enum JobWriter {
 enum CalendarLookup {
     /// Best-effort: a denied or missing helper must never cost a recording.
     static func run(config: Config, from: Date, to: Date) -> [String: Any]? {
+        guard let executable = resolve(config.calBinary) else {
+            Log.warn("scribe-cal not found; note will be untitled")
+            return nil
+        }
         let process = Process()
-        process.executableURL = resolve(config.calBinary)
+        process.executableURL = executable
         process.arguments = ["--from", JobWriter.iso8601(from.addingTimeInterval(-300)),
                              "--to", JobWriter.iso8601(to.addingTimeInterval(300))]
         let pipe = Pipe()
@@ -123,6 +132,16 @@ enum CalendarLookup {
         } catch {
             Log.warn("scribe-cal unavailable (\(error.localizedDescription)); note will be untitled")
             return nil
+        }
+        // A first-run TCC prompt makes scribe-cal block until a human clicks.
+        // Finalization must not wait on that: calendar context is optional.
+        let deadline = DispatchTime.now() + .seconds(20)
+        let watchdog = DispatchQueue(label: "com.alexisrichard.scribe.cal-watchdog")
+        watchdog.asyncAfter(deadline: deadline) {
+            if process.isRunning {
+                Log.warn("scribe-cal timed out; note will be untitled")
+                process.terminate()
+            }
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
@@ -154,12 +173,14 @@ enum CalendarLookup {
         return calendar
     }
 
-    private static func resolve(_ binary: String) -> URL {
-        if binary.hasPrefix("/") { return URL(fileURLWithPath: binary) }
+    private static func resolve(_ binary: String) -> URL? {
+        if binary.hasPrefix("/") {
+            return FileManager.default.isExecutableFile(atPath: binary)
+                ? URL(fileURLWithPath: binary) : nil
+        }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let candidate = home.appendingPathComponent(".local/bin/\(binary)")
-        return FileManager.default.isExecutableFile(atPath: candidate.path)
-            ? candidate : URL(fileURLWithPath: "/usr/bin/env")
+        return FileManager.default.isExecutableFile(atPath: candidate.path) ? candidate : nil
     }
 
     private static func parse(_ value: String?) -> Date? {

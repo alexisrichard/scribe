@@ -25,6 +25,14 @@ protocol AudioProcessMonitorDelegate: AnyObject, Sendable {
     func monitorDidConfirmStop()
 }
 
+/// How the current capture began. Manual captures are NOT governed by the
+/// release debounce: their target may not hold the mic at all (a desk
+/// conversation), so watching for release would cut them off (review B3).
+enum CaptureMode: Sendable {
+    case automatic
+    case manual
+}
+
 final class AudioProcessMonitor {
     weak var delegate: AudioProcessMonitorDelegate?
 
@@ -36,7 +44,12 @@ final class AudioProcessMonitor {
     private var candidate: AudioProcess?          // seen using mic, not yet confirmed
     private var candidateSince: Date?
     private var active: AudioProcess?             // confirmed, capture running
+    private var activeMode: CaptureMode = .automatic
     private var releasedSince: Date?
+    /// After an explicit stop/discard, refuse to re-arm on the SAME process
+    /// until it actually releases the mic. Without this the panic button
+    /// silently starts a new recording one debounce later (review B2).
+    private var suppressedPID: pid_t?
 
     init(config: Config) {
         self.config = config
@@ -106,6 +119,9 @@ final class AudioProcessMonitor {
         let now = Date()
 
         if let active {
+            // A manual capture is not release-driven: it ends when the human
+            // says so (or when the app quits, handled by the controller).
+            if activeMode == .manual { return }
             // Recording: watch for sustained release.
             let stillHolding = holders.contains { $0.pid == active.pid }
             if stillHolding {
@@ -129,8 +145,16 @@ final class AudioProcessMonitor {
         guard let holder = holders.first else {
             candidate = nil
             candidateSince = nil
+            suppressedPID = nil     // everyone let go; re-arm for next time
             return
         }
+        if let suppressedPID, holders.contains(where: { $0.pid == suppressedPID }) {
+            // The app the user explicitly stopped still holds the mic. Stay off.
+            candidate = nil
+            candidateSince = nil
+            return
+        }
+        suppressedPID = nil
         if candidate?.pid != holder.pid {
             candidate = holder
             candidateSince = now
@@ -151,15 +175,36 @@ final class AudioProcessMonitor {
     func noteManualStart(_ process: AudioProcess?) {
         queue.async {
             self.active = process
+            self.activeMode = .manual
+            self.candidate = nil
+            self.candidateSince = nil
+            self.releasedSince = nil
+            self.suppressedPID = nil
+        }
+    }
+
+    /// Explicit stop or discard. Suppresses re-arming for the process that was
+    /// being captured until it releases the mic (review B2).
+    func noteManualStop() {
+        queue.async {
+            self.suppressedPID = self.active?.pid
+            self.active = nil
+            self.activeMode = .automatic
             self.candidate = nil
             self.candidateSince = nil
             self.releasedSince = nil
         }
     }
 
-    func noteManualStop() {
+    /// The controller failed to start a capture the monitor had confirmed.
+    /// Release the state so the debounce can re-arm and try again, rather than
+    /// believing a recording is running for the rest of the meeting (review M7).
+    func noteStartFailed() {
         queue.async {
             self.active = nil
+            self.activeMode = .automatic
+            self.candidate = nil
+            self.candidateSince = nil
             self.releasedSince = nil
         }
     }

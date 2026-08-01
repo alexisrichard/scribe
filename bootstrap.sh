@@ -120,6 +120,10 @@ if [[ ${#ORT_DYLIB[@]} -eq 0 ]]; then
 fi
 ln -sf "${ORT_DYLIB[1]}" "$SHERPA_LIB/"
 
+step "capture daemon (ScribeCapture.app)"
+"$REPO/scripts/build-app.sh" --install >/dev/null
+echo "    /Applications/ScribeCapture.app (launch it once to grant permissions)"
+
 step "launchd agent"
 sed -e "s|__SCRIBE_BIN__|$BIN_DIR/scribe|g" \
     -e "s|__JOBS_ROOT__|$JOBS_ROOT|g" \
