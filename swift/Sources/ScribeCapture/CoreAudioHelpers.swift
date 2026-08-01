@@ -82,16 +82,20 @@ enum CoreAudioHelpers {
     /// audio at all, so tapping it yields a technically-valid, permanently
     /// SILENT tap. Verified on macOS 26.6: `com.google.Chrome` has no audio
     /// process object while two `com.google.Chrome.helper` objects do.
-    static func processObjects(inFamily baseBundleID: String) -> [AudioObjectID] {
+    static func processObjects(inFamily baseBundleID: String,
+                               aliases: [String] = []) -> [AudioObjectID] {
         processObjects().filter { object in
             guard let bundleID = string(object, kAudioProcessPropertyBundleID) else { return false }
-            return bundleID == baseBundleID || bundleID.hasPrefix(baseBundleID + ".")
+            return self.bundleID(bundleID, belongsTo: baseBundleID, aliases: aliases)
         }
     }
 
-    /// True when `bundleID` is the app itself or one of its helpers.
-    static func bundleID(_ bundleID: String, belongsTo baseBundleID: String) -> Bool {
-        bundleID == baseBundleID || bundleID.hasPrefix(baseBundleID + ".")
+    /// True when `bundleID` is the app itself, one of its helpers, or a member
+    /// of a configured alias family (Safari -> com.apple.WebKit.*).
+    static func bundleID(_ bundleID: String, belongsTo baseBundleID: String,
+                         aliases: [String] = []) -> Bool {
+        if bundleID == baseBundleID || bundleID.hasPrefix(baseBundleID + ".") { return true }
+        return aliases.contains { bundleID == $0 || bundleID.hasPrefix($0 + ".") }
     }
 
     static func nominalSampleRate(_ device: AudioObjectID) -> Double {

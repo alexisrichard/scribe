@@ -66,14 +66,28 @@ Two consequences, both implemented:
 Verified with the production `CaptureEngine`:
 `ScribeCapture --self-test com.google.Chrome 12` → mic ✓, tap ✓.
 
-**VERIFY — Safari is not covered by the prefix rule.** Safari renders and
-captures audio in `com.apple.WebKit.GPU`, which neither equals
-`com.apple.Safari` nor starts with `com.apple.Safari.`. If that holds, the
-trigger never fires for Safari and a Safari tap is silent — the same bug class,
-unfixed. Confirm with `scribe-capture-probe --list-processes` while a Safari tab
-plays audio, and if confirmed add a family-alias map to config
-(`com.apple.Safari` → also match `com.apple.WebKit.`). Chrome is the daily
-driver, so this is not blocking, but do not assume Safari works.
+**VERIFY — Safari, still unconfirmed.** Safari does not use the `com.apple.Safari.`
+prefix for audio; WebKit content processes appear as `com.apple.WebKit.*`. A
+config alias map now exists for exactly this shape:
+
+```toml
+[capture.families]
+"com.apple.Safari" = ["com.apple.WebKit"]
+```
+
+The mechanism is implemented and shipped with that default, **but it has not
+been proven against real Safari audio** — an attempt on 2026-08-01 failed to get
+Safari to play, and the only `com.apple.WebKit.GPU` object present belonged to a
+thumbnail extension (`out=0`). To settle it: play audio in a Safari tab, then
+
+```
+open -a ScribeCapture --args --self-test com.apple.Safari 10
+```
+
+and check `capture.log` for `tap: carries audio`. If the alias is wrong, widen
+it — the process list from `scribe-capture-probe --list-processes` while Safari
+plays will show the real bundle id. Chrome is the daily driver, so this is not
+blocking.
 
 ### Never trust "the tap started" — measure the samples
 

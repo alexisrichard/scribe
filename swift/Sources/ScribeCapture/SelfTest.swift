@@ -29,7 +29,8 @@ enum SelfTest {
             exit(6)
         }
 
-        let family = CoreAudioHelpers.processObjects(inFamily: bundleID)
+        let family = CoreAudioHelpers.processObjects(
+            inFamily: bundleID, aliases: config.families[bundleID] ?? [])
         print("self-test: \(bundleID) -> \(family.count) audio process object(s)")
         for object in family {
             var pid: pid_t = 0
@@ -53,7 +54,9 @@ enum SelfTest {
                                   bundleID: bundleID, appBundleID: bundleID)
         let engine = CaptureEngine()
         do {
-            try engine.start(target: target, directory: directory)
+            try engine.start(target: target, directory: directory,
+                             blocklist: config.blocklist,
+                             aliases: config.families[bundleID] ?? [])
         } catch {
             print("self-test: capture failed to start — \(error.localizedDescription)")
             exit(3)

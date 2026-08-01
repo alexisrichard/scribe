@@ -114,9 +114,11 @@ final class AudioProcessMonitor {
             // trigger never fires for Chrome, Teams, Slack or any Electron app.
             // Blocklist wins over allowlist, always.
             guard !config.blocklist.contains(where: {
-                      CoreAudioHelpers.bundleID(bundleID, belongsTo: $0) }),
+                      CoreAudioHelpers.bundleID(bundleID, belongsTo: $0,
+                                                aliases: config.families[$0] ?? []) }),
                   let app = config.allowlist.first(where: {
-                      CoreAudioHelpers.bundleID(bundleID, belongsTo: $0) })
+                      CoreAudioHelpers.bundleID(bundleID, belongsTo: $0,
+                                                aliases: config.families[$0] ?? []) })
             else { return nil }
             var pid: pid_t = 0
             _ = CoreAudioHelpers.data(objectID, kAudioProcessPropertyPID, &pid)

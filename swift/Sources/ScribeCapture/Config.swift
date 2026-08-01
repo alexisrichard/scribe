@@ -13,6 +13,10 @@ struct Config: Sendable {
     var calBinary: String
 
     var allowlist: [String]
+    /// Extra bundle-id prefixes that belong to an app's audio family, for apps
+    /// whose helpers do not share the app's prefix. Safari renders audio in
+    /// com.apple.WebKit.*, which no prefix rule would ever match.
+    var families: [String: [String]]
     var blocklist: [String]
     var startDebounceS: Double
     var stopDebounceS: Double
@@ -51,6 +55,8 @@ struct Config: Sendable {
             stateDir: expand(toml.string("paths", "state_dir") ?? "~/.local/state/scribe"),
             calBinary: toml.string("tools", "cal") ?? "scribe-cal",
             allowlist: toml.stringArray("capture", "allowlist") ?? defaultAllowlist,
+            families: defaultFamilies.merging(
+                Config.parseFamilies(toml)) { _, configured in configured },
             blocklist: toml.stringArray("capture", "blocklist") ?? [],
             startDebounceS: toml.double("capture", "start_debounce_s") ?? 10,
             stopDebounceS: toml.double("capture", "stop_debounce_s") ?? 30,
@@ -58,6 +64,22 @@ struct Config: Sendable {
             defaultLanguage: toml.string("transcribe", "default_language") ?? "fr",
             heartbeatS: toml.double("capture", "heartbeat_s") ?? 30
         )
+    }
+
+    /// Apps whose audio helpers do not share their bundle prefix.
+    static let defaultFamilies: [String: [String]] = [
+        "com.apple.Safari": ["com.apple.WebKit"],
+    ]
+
+    /// `[capture.families]` — one key per app, each a list of extra prefixes.
+    static func parseFamilies(_ toml: MiniTOML) -> [String: [String]] {
+        var result: [String: [String]] = [:]
+        for key in toml.keys(in: "capture.families") {
+            if let values = toml.stringArray("capture.families", key) {
+                result[key] = values
+            }
+        }
+        return result
     }
 
     /// Verified bundle IDs are the config's job; these are the fallback set from
@@ -175,6 +197,10 @@ struct MiniTOML {
     func bool(_ table: String, _ key: String) -> Bool? {
         if case .bool(let value)? = values[table]?[key] { return value }
         return nil
+    }
+
+    func keys(in table: String) -> [String] {
+        Array(values[table]?.keys ?? [:].keys)
     }
 
     func stringArray(_ table: String, _ key: String) -> [String]? {

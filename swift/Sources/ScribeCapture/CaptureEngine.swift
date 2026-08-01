@@ -83,7 +83,8 @@ final class CaptureEngine {
     private var sampleRate: Double = 48_000
 
     /// Starts capture into `directory`, producing mic.wav and sys.wav.
-    func start(target: AudioProcess, directory: URL, blocklist: [String] = []) throws {
+    func start(target: AudioProcess, directory: URL, blocklist: [String] = [],
+               aliases: [String] = []) throws {
         precondition(!isRunning)
 
         guard let inputDevice = CoreAudioHelpers.defaultInputDevice(),
@@ -98,7 +99,8 @@ final class CaptureEngine {
         //    tap. Still scoped to that one app: unrelated system audio (Spotify,
         //    notifications) never reaches sys.wav, which is what a BlackHole
         //    setup gets wrong.
-        var targets = CoreAudioHelpers.processObjects(inFamily: target.appBundleID)
+        var targets = CoreAudioHelpers.processObjects(inFamily: target.appBundleID,
+                                                      aliases: aliases)
             .filter { object in
                 // The blocklist wins here as well as on the trigger, or a
                 // process the user explicitly excluded would still be recorded.

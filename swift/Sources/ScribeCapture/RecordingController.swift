@@ -80,7 +80,9 @@ final class RecordingController {
             self.staging = staging
             self.jobID = jobID
             self.target = target
-            try engine.start(target: target, directory: staging, blocklist: config.blocklist)
+            try engine.start(target: target, directory: staging,
+                             blocklist: config.blocklist,
+                             aliases: config.families[target.appBundleID] ?? [])
             writeRecordingState(recording: true, jobID: jobID)
             startHeartbeat()
             startWatchdog()
@@ -179,7 +181,8 @@ final class RecordingController {
         }
         // Prefer a process object from the app's family that actually exists in
         // the HAL — the main process often has none (Chrome, Teams, Electron).
-        let family = CoreAudioHelpers.processObjects(inFamily: bundleID)
+        let family = CoreAudioHelpers.processObjects(
+            inFamily: bundleID, aliases: config.families[bundleID] ?? [])
         guard let objectID = family.first
                 ?? CoreAudioHelpers.processObject(forPID: frontmost.processIdentifier) else {
             notify("scribe: cannot start",
