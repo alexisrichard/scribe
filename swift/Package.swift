@@ -6,6 +6,10 @@ let package = Package(
     platforms: [.macOS("26.0")],
     targets: [
         .executableTarget(name: "scribe-transcribe", path: "Sources/scribe-transcribe"),
+        // The menu bar daemon. SwiftPM builds the executable; scripts/build-app.sh
+        // wraps it in the signed .app bundle TCC requires (D-16).
+        .executableTarget(name: "ScribeCapture", path: "Sources/ScribeCapture",
+                          exclude: ["Info.plist", "ScribeCapture.entitlements"]),
         .executableTarget(
             name: "scribe-capture-probe",
             path: "Sources/scribe-capture-probe",

@@ -1,0 +1,113 @@
+// Thin, typed wrappers over the AudioObject property API, plus the logger.
+// Everything here was exercised by the Phase 2 spike; see Specs/01.
+
+import CoreAudio
+import Foundation
+
+enum CoreAudioHelpers {
+    static func address(_ selector: AudioObjectPropertySelector,
+                        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal)
+        -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: scope,
+                                   mElement: kAudioObjectPropertyElementMain)
+    }
+
+    static func data<T>(_ objectID: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                        _ value: inout T) -> OSStatus {
+        var addr = address(selector)
+        var size = UInt32(MemoryLayout<T>.size)
+        return AudioObjectGetPropertyData(objectID, &addr, 0, nil, &size, &value)
+    }
+
+    static func processObjects() -> [AudioObjectID] {
+        var addr = address(kAudioHardwarePropertyProcessObjectList)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(
+                AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr,
+              size > 0 else { return [] }
+        var result = [AudioObjectID](repeating: kAudioObjectUnknown,
+                                     count: Int(size) / MemoryLayout<AudioObjectID>.stride)
+        let status = result.withUnsafeMutableBufferPointer {
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),
+                                       &addr, 0, nil, &size, $0.baseAddress!)
+        }
+        return status == noErr ? result : []
+    }
+
+    static func string(_ objectID: AudioObjectID,
+                       _ selector: AudioObjectPropertySelector) -> String? {
+        var addr = address(selector)
+        var size = UInt32(MemoryLayout<CFString?>.size)
+        var value: Unmanaged<CFString>?
+        guard AudioObjectGetPropertyData(objectID, &addr, 0, nil, &size, &value) == noErr,
+              let value else { return nil }
+        return value.takeRetainedValue() as String
+    }
+
+    static func uint32(_ objectID: AudioObjectID,
+                       _ selector: AudioObjectPropertySelector) -> UInt32? {
+        var value: UInt32 = 0
+        return data(objectID, selector, &value) == noErr ? value : nil
+    }
+
+    static func processObject(forPID pid: pid_t) -> AudioObjectID? {
+        var pidValue = pid
+        var object = AudioObjectID(kAudioObjectUnknown)
+        var addr = address(kAudioHardwarePropertyTranslatePIDToProcessObject)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = withUnsafePointer(to: &pidValue) { pointer in
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr,
+                                       UInt32(MemoryLayout<pid_t>.size), pointer, &size, &object)
+        }
+        return (status == noErr && object != kAudioObjectUnknown) ? object : nil
+    }
+
+    static func defaultInputDevice() -> AudioObjectID? {
+        var device = AudioObjectID(kAudioObjectUnknown)
+        guard data(AudioObjectID(kAudioObjectSystemObject),
+                   kAudioHardwarePropertyDefaultInputDevice, &device) == noErr,
+              device != kAudioObjectUnknown else { return nil }
+        return device
+    }
+
+    static func deviceUID(_ device: AudioObjectID) -> String? {
+        string(device, kAudioDevicePropertyDeviceUID)
+    }
+
+    static func nominalSampleRate(_ device: AudioObjectID) -> Double {
+        var rate: Float64 = 0
+        _ = data(device, kAudioDevicePropertyNominalSampleRate, &rate)
+        return rate > 0 ? rate : 48_000
+    }
+}
+
+// MARK: - Logging
+
+enum Log {
+    nonisolated(unsafe) static var fileURL: URL?
+    private static let queue = DispatchQueue(label: "com.alexisrichard.scribe.log")
+    private static let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+
+    static func info(_ message: String) { write("INFO", message) }
+    static func warn(_ message: String) { write("WARN", message) }
+    static func error(_ message: String) { write("ERROR", message) }
+
+    private static func write(_ level: String, _ message: String) {
+        let line = "\(formatter.string(from: Date())) \(level) \(message)\n"
+        FileHandle.standardError.write(line.data(using: .utf8)!)
+        queue.async {
+            guard let url = fileURL else { return }
+            if let handle = try? FileHandle(forWritingTo: url) {
+                handle.seekToEndOfFile()
+                handle.write(line.data(using: .utf8)!)
+                try? handle.close()
+            } else {
+                try? line.write(to: url, atomically: true, encoding: .utf8)
+            }
+        }
+    }
+}

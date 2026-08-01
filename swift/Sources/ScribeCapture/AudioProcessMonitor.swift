@@ -1,0 +1,166 @@
+// AudioProcessMonitor — the trigger (D-08).
+//
+// Watches the Core Audio HAL's process objects and reports when an allowlisted
+// app acquires or releases the microphone. Verified against macOS 26.6: the
+// process list, bundle IDs, IsRunningInput and property listeners all behave as
+// documented (see Specs/01-capture-daemon.md).
+//
+// Debounce is deliberate on both edges: ~10 s of sustained mic use before
+// committing to a job (kills mic tests and huddle previews), ~30 s of release
+// before finalizing (survives an AirPods switch mid-call).
+
+import CoreAudio
+import Foundation
+
+struct AudioProcess: Sendable, Equatable {
+    let objectID: AudioObjectID
+    let pid: pid_t
+    let bundleID: String
+}
+
+protocol AudioProcessMonitorDelegate: AnyObject, Sendable {
+    /// Sustained mic use by an allowlisted app — start capturing.
+    func monitorDidConfirmStart(_ process: AudioProcess)
+    /// Sustained release — finalize the job.
+    func monitorDidConfirmStop()
+}
+
+final class AudioProcessMonitor {
+    weak var delegate: AudioProcessMonitorDelegate?
+
+    private let config: Config
+    private let queue = DispatchQueue(label: "com.alexisrichard.scribe.monitor")
+    private var listenerBlock: AudioObjectPropertyListenerBlock?
+    private var pollTimer: DispatchSourceTimer?
+
+    private var candidate: AudioProcess?          // seen using mic, not yet confirmed
+    private var candidateSince: Date?
+    private var active: AudioProcess?             // confirmed, capture running
+    private var releasedSince: Date?
+
+    init(config: Config) {
+        self.config = config
+    }
+
+    func start() {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.queue.async { self?.evaluate() }
+        }
+        listenerBlock = block
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
+        if status != noErr {
+            Log.warn("process-list listener failed (\(status)); relying on polling")
+        }
+
+        // The listener fires on list membership changes; IsRunningInput can flip
+        // without the list changing, so poll as well. Spec 01 says measure before
+        // assuming — this cadence is cheap (a few property reads).
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: 2.0)
+        timer.setEventHandler { [weak self] in self?.evaluate() }
+        timer.resume()
+        pollTimer = timer
+        Log.info("trigger monitor started (allowlist: \(config.allowlist.count) apps)")
+    }
+
+    func stop() {
+        pollTimer?.cancel()
+        pollTimer = nil
+        if var address = listenerAddress(), let block = listenerBlock {
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
+        }
+        listenerBlock = nil
+    }
+
+    private func listenerAddress() -> AudioObjectPropertyAddress? {
+        AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+    }
+
+    /// Current allowlisted processes holding the input device.
+    func micHolders() -> [AudioProcess] {
+        CoreAudioHelpers.processObjects().compactMap { objectID in
+            guard let bundleID = CoreAudioHelpers.string(objectID, kAudioProcessPropertyBundleID),
+                  CoreAudioHelpers.uint32(objectID, kAudioProcessPropertyIsRunningInput) == 1
+            else { return nil }
+            // Blocklist wins over allowlist, always.
+            guard !config.blocklist.contains(bundleID),
+                  config.allowlist.contains(bundleID) else { return nil }
+            var pid: pid_t = 0
+            _ = CoreAudioHelpers.data(objectID, kAudioProcessPropertyPID, &pid)
+            return AudioProcess(objectID: objectID, pid: pid, bundleID: bundleID)
+        }
+    }
+
+    private func evaluate() {
+        let holders = micHolders()
+        let now = Date()
+
+        if let active {
+            // Recording: watch for sustained release.
+            let stillHolding = holders.contains { $0.pid == active.pid }
+            if stillHolding {
+                releasedSince = nil
+            } else if let since = releasedSince {
+                if now.timeIntervalSince(since) >= config.stopDebounceS {
+                    Log.info("stop confirmed after \(Int(config.stopDebounceS))s release")
+                    self.active = nil
+                    releasedSince = nil
+                    let delegate = self.delegate
+                    DispatchQueue.main.async { delegate?.monitorDidConfirmStop() }
+                }
+            } else {
+                releasedSince = now
+                Log.info("\(active.bundleID) released the mic; \(Int(config.stopDebounceS))s debounce")
+            }
+            return
+        }
+
+        // Idle: watch for sustained acquisition.
+        guard let holder = holders.first else {
+            candidate = nil
+            candidateSince = nil
+            return
+        }
+        if candidate?.pid != holder.pid {
+            candidate = holder
+            candidateSince = now
+            Log.info("\(holder.bundleID) took the mic; \(Int(config.startDebounceS))s debounce")
+            return
+        }
+        if let since = candidateSince, now.timeIntervalSince(since) >= config.startDebounceS {
+            Log.info("start confirmed for \(holder.bundleID)")
+            active = holder
+            candidate = nil
+            candidateSince = nil
+            let delegate = self.delegate
+            DispatchQueue.main.async { delegate?.monitorDidConfirmStart(holder) }
+        }
+    }
+
+    /// Manual start/stop bypasses debounce but keeps the state machine honest.
+    func noteManualStart(_ process: AudioProcess?) {
+        queue.async {
+            self.active = process
+            self.candidate = nil
+            self.candidateSince = nil
+            self.releasedSince = nil
+        }
+    }
+
+    func noteManualStop() {
+        queue.async {
+            self.active = nil
+            self.releasedSince = nil
+        }
+    }
+}
