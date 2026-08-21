@@ -36,7 +36,7 @@ full `large-v3` over `large-v3-turbo`.
 
 1. **Capture daemon** (`Specs/01-capture-daemon.md`) — Swift menu bar app. Core Audio process
    taps. Auto-triggers when an allowlisted app acquires the mic. Emits dual-track audio + metadata.
-2. **Pipeline worker** (`Specs/02-pipeline-worker.md`) — Python, launchd. VAD → Whisper →
+2. **Pipeline worker** (`Specs/02-pipeline-worker.md`) — Python, launchd. VAD → transcribe →
    merge → markdown → vault → archive → retention.
 3. **Vault sync** (`Specs/03-vault-sync.md`) — CouchDB + Caddy on Hetzner, Obsidian Self-hosted
    LiveSync with E2E encryption, encrypted restic backup.
@@ -54,7 +54,9 @@ Working end to end on this Mac, unattended:
   construction. Auto-trigger on mic acquisition by an allowlisted app, both-edge debounce,
   panic hotkey ⌃⌥⌘D, crash recovery.
 - **Pipeline worker** — launchd agent, verified on real French and English meetings. Apple
-  SpeechAnalyzer (D-17), measured language detection with a confidence floor (D-20),
+  whisper.cpp `large-v3-turbo` with VAD and a repetition tripwire (D-21, engine selectable —
+  Apple SpeechAnalyzer retained behind one config line), measured language detection with a
+  confidence floor (D-20),
   single-track diarization, checksum-verified Opus archive, retention with dry-run default.
 - **Vault** — `~/Documents/Vault/Neverhack`. Raw transcripts land buried in
   `_scribe/transcripts/`; the visible layer is LLM-treated notes owned by the NeverHack

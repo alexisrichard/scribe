@@ -117,14 +117,15 @@ def render_note(cfg: Config, job: Job, meta: dict, segments: list[dict],
     return note_name, "\n".join(lines) + "\n"
 
 
-def render_transcript_json(job: Job, meta: dict, segments: list[dict], locale: str) -> dict:
+def render_transcript_json(job: Job, meta: dict, segments: list[dict], locale: str,
+                           engine: str) -> dict:
     return {
         "schema_version": TRANSCRIPT_SCHEMA_VERSION,
         "job_id": job.id,
         "source": meta["source"],
         "language": meta["language"],
         "locale": locale,
-        "engine": "apple-speechanalyzer",
+        "engine": engine,
         "generated_at": iso_utc(utc_now()),
         "segments": segments,
     }

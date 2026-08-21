@@ -5,11 +5,11 @@ progress.json alongside the completion timestamp. Stages communicate through
 files in the job's work/ directory, never through memory — that is what makes
 a resumed job re-enter cleanly at the first incomplete stage.
 
-Engine note: with Apple SpeechAnalyzer there is no VAD stage and no 16 kHz
-downsample — both existed in the original spec because of Whisper failure modes
-(hallucination on silence, fixed input rate). SpeechAnalyzer takes the original
-files and returns timestamps in original-audio time, which removes the
-VAD-timestamp-remapping risk entirely. See DECISIONS.md D-17.
+Engine note: there is no VAD or downsample *stage*. Both are whisper's input
+requirements, not the pipeline's, so they live inside the whisper adapter in
+engines.py (D-21) — whisper.cpp does its own VAD and remaps timestamps back to
+original-audio time, so the VAD-timestamp-remapping bug class stays shut either
+way. Stage 3 is engine-independent: see engines.py and DECISIONS.md D-17/D-21.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from pathlib import Path
 
 import jsonschema
 
+from . import engines, quality
 from .config import Config
 from .jobs import Job
 from .util import (
@@ -114,7 +115,11 @@ def probe(cfg: Config, job: Job) -> dict:
 # --- 3. transcribe -----------------------------------------------------------
 
 def transcribe(cfg: Config, job: Job) -> dict:
-    """Each track independently, locale pinned from meta (D-10), glossary injected (D-12).
+    """Each track independently, language/locale pinned from meta (D-10).
+
+    Engine-independent (D-21): engines.transcribe_track decides whether that
+    means whisper.cpp or SpeechAnalyzer. The glossary (D-12) only reaches the
+    Apple path; see the note below.
 
     When meta says the language is only the configured DEFAULT (the capture
     daemon cannot know what language a meeting will be in), run the measured
@@ -123,6 +128,10 @@ def transcribe(cfg: Config, job: Job) -> dict:
     """
     meta = job.meta()
     job.work.mkdir(exist_ok=True)
+    if cfg.transcribe_engine == "whisper" and cfg.glossary.exists():
+        # Not wired: whisper's prompt mechanism needs context carried across
+        # windows, which is exactly what -mc 0 disables (D-21).
+        log.info("%s: glossary is not used by the whisper engine (D-21)", job.id)
     language, detected = _resolve_language(cfg, job, meta)
     locale = cfg.locale_for(language)
     durations = (job.stage_result("probe") or {}).get("durations_s", {})
@@ -137,24 +146,30 @@ def transcribe(cfg: Config, job: Job) -> dict:
             stats[role] = "cached"
             continue
 
-        cmd = [
-            cfg.tool_transcribe,
-            "--audio", str(job.path / track["file"]),
-            "--locale", locale,
-            "--output", str(out),
-        ]
-        if cfg.glossary.exists():
-            cmd += ["--glossary", str(cfg.glossary)]
-
-        duration = durations.get(role, 3600.0)
-        # ~14x realtime observed; allow 2x duration + 10 min for model load/download.
-        run(cmd, timeout_s=duration * 2 + 600)
-        result = read_json(out)
+        result = engines.transcribe_track(
+            cfg, job.path / track["file"],
+            language=language, locale=locale, out=out,
+            work_prefix=job.work / f"whisper-{role}",
+            duration_s=durations.get(role, 3600.0),
+        )
         stats[role] = f"{len(result['segments'])} segments in {result['elapsed_s']:.1f}s"
-        log.info("%s: transcribed %s (%s)", job.id, role, stats[role])
+        log.info("%s: transcribed %s with %s (%s)", job.id, role,
+                 result.get("engine", cfg.engine_name), stats[role])
 
-    return {"locale": locale, "language": language, "tracks": stats,
-            **({"detected": detected} if detected else {})}
+    # Runs on cached transcripts too: a resumed job must not publish a loop
+    # that was written before the check existed.
+    for track in meta["tracks"]:
+        role = track["role"]
+        transcript = read_json(job.work / f"transcript-{role}.json")
+        finding = quality.find_repetition(
+            transcript["segments"],
+            transcript.get("audio_duration_s") or durations.get(role, 0.0),
+        )
+        if finding is not None:
+            raise StageError(f"{role}: {quality.describe(finding)}")
+
+    return {"locale": locale, "language": language, "engine": cfg.engine_name,
+            "tracks": stats, **({"detected": detected} if detected else {})}
 
 
 def _resolve_language(cfg: Config, job: Job, meta: dict) -> tuple[str, dict | None]:
@@ -393,6 +408,7 @@ def render(cfg: Config, job: Job) -> dict:
     calendar = read_json(job.work / "calendar.json")["calendar"]
     transcribe_result = job.stage_result("transcribe") or {}
     locale = transcribe_result.get("locale", "")
+    engine = transcribe_result.get("engine", cfg.engine_name)
     # The transcribe stage may have re-pinned a default; the note must say what
     # was actually used, not what the capture side guessed.
     meta = {**meta, "language": transcribe_result.get("language", meta["language"])}
@@ -410,7 +426,7 @@ def render(cfg: Config, job: Job) -> dict:
                                        speakers_detected=speakers_detected)
     (job.work / "note.md").write_text(note_text, encoding="utf-8")
     atomic_write_json(job.work / "transcript.json",
-                      render_transcript_json(job, meta, merged, locale))
+                      render_transcript_json(job, meta, merged, locale, engine))
     return {"note_name": note_name}
 
 

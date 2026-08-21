@@ -34,6 +34,16 @@ class Config:
 
     default_language: str
 
+    # Which engine stage 4 shells out to: "apple" | "whisper" (D-21).
+    transcribe_engine: str = "apple"
+    whisper_binary: str = "whisper-cli"
+    whisper_model: Path = Path("~/whisper-models/ggml-large-v3-turbo.bin").expanduser()
+    whisper_vad_model: Path = Path("~/whisper-models/ggml-silero-v5.1.2.bin").expanduser()
+    whisper_threads: int = 8
+    # D-21: pinned to 0. whisper.cpp's default carries decoded text across
+    # windows, which is the mechanism behind its repetition loops.
+    whisper_max_context: int = 0
+
     # Where raw transcripts land inside the vault. Deliberately "buried"
     # (D-19): the visible vault layer is the LLM-treated notes; the verbatim
     # transcript remains the faithful record underneath.
@@ -89,6 +99,13 @@ class Config:
     def worker_log(self) -> Path:
         return self.state_dir / "worker.log"
 
+    @property
+    def engine_name(self) -> str:
+        """What lands in transcript.json's `engine` field for forensics (D-17)."""
+        if self.transcribe_engine == "whisper":
+            return f"whisper.cpp/{self.whisper_model.stem}"
+        return "apple-speechanalyzer"
+
     def locale_for(self, language: str) -> str:
         try:
             return self.locales[language]
@@ -100,6 +117,17 @@ class Config:
 
     def job_dirs(self) -> list[Path]:
         return [self.inbox, self.processing, self.done, self.failed, self.tmp]
+
+
+ENGINES = ("apple", "whisper")
+
+
+def _engine(value: str, path: Path) -> str:
+    if value not in ENGINES:
+        raise ConfigError(
+            f"[transcribe].engine is {value!r} in {path}; expected one of {ENGINES}"
+        )
+    return value
 
 
 def _expand(value: str) -> Path:
@@ -128,6 +156,9 @@ def load(path: Path | None = None) -> Config:
     paths = section("paths")
     tools = section("tools")
     transcribe = section("transcribe")
+    whisper = transcribe.get("whisper", {})
+    if not isinstance(whisper, dict):
+        raise ConfigError("[transcribe.whisper] must be a table")
     worker = section("worker")
     archive = section("archive")
     retention = section("retention")
@@ -150,6 +181,13 @@ def load(path: Path | None = None) -> Config:
         tool_ffmpeg=tools.get("ffmpeg", "ffmpeg"),
         tool_ffprobe=tools.get("ffprobe", "ffprobe"),
         default_language=transcribe.get("default_language", "fr"),
+        transcribe_engine=_engine(transcribe.get("engine", "apple"), path),
+        whisper_binary=str(whisper.get("binary", "whisper-cli")),
+        whisper_model=_expand(whisper.get("model", "~/whisper-models/ggml-large-v3-turbo.bin")),
+        whisper_vad_model=_expand(
+            whisper.get("vad_model", "~/whisper-models/ggml-silero-v5.1.2.bin")),
+        whisper_threads=int(whisper.get("threads", 8)),
+        whisper_max_context=int(whisper.get("max_context", 0)),
         locales=dict(transcribe.get("locales", {"fr": "fr-FR", "en": "en-US"})),
         min_duration_s=float(worker.get("min_duration_s", 30)),
         done_keep_days=int(worker.get("done_keep_days", 3)),

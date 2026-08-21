@@ -75,17 +75,48 @@ PY
 step "job directories ($JOBS_ROOT)"
 mkdir -p "$JOBS_ROOT"/{inbox,processing,done,failed,.tmp} "$ARCHIVE_DIR"
 
-step "speech models (all configured locales)"
-LOCALES=$("$RUNTIME/venv/bin/python" - <<'PY'
+step "transcription engine"
+# Engine, and the whisper paths, come from config — single source of truth.
+ENGINE_CFG=$("$RUNTIME/venv/bin/python" - <<'CFG'
 import os, tomllib
 with open(os.path.expanduser("~/.config/scribe/config.toml"), "rb") as f:
     cfg = tomllib.load(f)
-print("\n".join(cfg.get("transcribe", {}).get("locales", {"fr": "fr-FR"}).values()))
-PY
+t = cfg.get("transcribe", {})
+w = t.get("whisper", {})
+print(t.get("engine", "apple"))
+print(os.path.expanduser(w.get("model", "~/whisper-models/ggml-large-v3-turbo.bin")))
+print(os.path.expanduser(w.get("vad_model", "~/whisper-models/ggml-silero-v5.1.2.bin")))
+print(" ".join(t.get("locales", {"fr": "fr-FR"}).values()))
+CFG
 )
-for locale in ${(f)LOCALES}; do
-    "$BIN_DIR/scribe-transcribe" --prepare --locale "$locale"
-done
+ENGINE_LINES=(${(f)ENGINE_CFG})
+ENGINE=$ENGINE_LINES[1]
+WHISPER_MODEL=$ENGINE_LINES[2]
+WHISPER_VAD=$ENGINE_LINES[3]
+LOCALES=(${=ENGINE_LINES[4]})
+
+if [[ "$ENGINE" == "whisper" ]]; then
+    # D-21. Re-run bootstrap after switching [transcribe].engine — each engine
+    # fetches only what it needs.
+    command -v whisper-cli >/dev/null || brew install whisper-cpp
+    mkdir -p "${WHISPER_MODEL:h}" "${WHISPER_VAD:h}"
+    # Download to temp then move: an interrupted download must never leave a
+    # partial file that the existence guard then trusts forever.
+    if [[ ! -f "$WHISPER_MODEL" ]]; then
+        curl -fL --retry 3 -o "$WHISPER_MODEL.part" \
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${WHISPER_MODEL:t}"
+        mv "$WHISPER_MODEL.part" "$WHISPER_MODEL"
+    fi
+    if [[ ! -f "$WHISPER_VAD" ]]; then
+        curl -fL --retry 3 -o "$WHISPER_VAD.part" \
+            "https://huggingface.co/ggml-org/whisper-vad/resolve/main/${WHISPER_VAD:t}"
+        mv "$WHISPER_VAD.part" "$WHISPER_VAD"
+    fi
+else
+    for locale in $LOCALES; do
+        "$BIN_DIR/scribe-transcribe" --prepare --locale "$locale"
+    done
+fi
 
 step "diarization models"
 # models_dir comes from config ([diarize].models_dir) — single source of truth.

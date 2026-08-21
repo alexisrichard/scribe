@@ -12,7 +12,7 @@ Start with `Guidelines/PROJECT_BRIEF.md`, then `Guidelines/ARCHITECTURE.md` and
 Guidelines/     brief, architecture, decisions (the "why")
 Specs/          per-component specs + schemas (the contract)
 pipeline/       Python worker — Phase 1, built (Specs/02)
-swift/          scribe-transcribe (SpeechAnalyzer) + scribe-cal (EventKit) helpers
+swift/          scribe-transcribe (SpeechAnalyzer, alt engine) + scribe-cal (EventKit) helpers
 launchd/        agent template (installed by bootstrap)
 config/         config.toml + glossary examples (installed to ~/.config/scribe/)
 scripts/        make_test_audio.py — synthetic French two-track corpus
@@ -29,8 +29,10 @@ Then run the "Remaining manual steps" it prints (calendar permission).
 
 ## Permissions (TCC) observed on macOS 26.5.1
 
-- `scribe-transcribe` (SpeechAnalyzer, file analysis): **no prompt at all**; the French model
-  auto-downloads on first use.
+- `whisper-cli` (default engine, D-21): no TCC surface at all — it reads a file the worker
+  already owns. Model and VAD assets are fetched by `bootstrap.sh`.
+- `scribe-transcribe` (SpeechAnalyzer, the alternative engine): **no prompt at all**; the French
+  model auto-downloads on first use.
 - `scribe-cal` (EventKit): calendar full-access prompt, once, keyed to the binary's signature —
   **re-grant after every rebuild** (run it once from Terminal and click Allow). Denied access
   is tolerated: notes render untitled.

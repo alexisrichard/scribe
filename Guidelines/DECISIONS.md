@@ -126,7 +126,7 @@ pinning safe.
 
 ---
 
-### D-11 — VAD is mandatory, not an optimisation — **scoped to Whisper engines by D-17**
+### D-11 — VAD is mandatory, not an optimisation — **scoped by D-17, back in force under D-21**
 
 Silero VAD strips non-speech before transcription.
 
@@ -136,6 +136,11 @@ sentences. This is the single most common way local Whisper setups produce embar
 **Scoped 2026-07-27:** this is a mitigation for a Whisper failure mode. SpeechAnalyzer (D-17)
 handles silence natively — verified with an 8 s mid-meeting silence producing no hallucinated
 output. If a Whisper engine is ever added, VAD becomes mandatory again for that path.
+
+**Back in force 2026-08-20 (D-21):** the whisper engine is the default, so VAD is mandatory
+again — and is not sufficient on its own. Default `large-v3` looped over 38% of a real meeting
+*with VAD enabled*; `--max-context 0` plus the `quality.find_repetition` tripwire are the actual
+mitigations. VAD remains pinned for the whisper path.
 
 ---
 
@@ -185,7 +190,7 @@ signing identity before writing capture code.
 
 ---
 
-### D-17 — Transcription engine is Apple SpeechAnalyzer, not whisper.cpp (2026-07-27)
+### D-17 — Transcription engine is Apple SpeechAnalyzer, not whisper.cpp (2026-07-27) — **engine choice superseded by D-21**
 
 Decided with Alexis during the Phase 1 build session, prompted by his direct experience with
 Apple's on-device transcription being good. Supersedes D-09; scopes D-11.
@@ -304,3 +309,77 @@ correction; kept as documentation and future-engine input".
 
 **Deployment note:** sherpa-onnx wheels dynamically link a specific libonnxruntime version
 without bundling it; bootstrap pins `onnxruntime` and links its dylib into sherpa's rpath.
+
+---
+
+### D-21 — Transcription engine switches to whisper.cpp `large-v3-turbo` (2026-08-20)
+
+Supersedes the engine half of **D-17**; un-scopes **D-11**; weakens the evidence behind **D-18**.
+
+Decided on measured evidence from a real 54-minute French meeting
+(`Experiments/2026-08-20-engine-ab-french.md`), prompted by the Talkify project surfacing Apple's
+`SpeechAnalyzer` in public — the same API scribe already ran.
+
+**What:** stage 4 dispatches through `engines.transcribe_track`. `[transcribe].engine` selects
+`"whisper"` (default now) or `"apple"`. The whisper path pins VAD (D-11 applies again),
+`--max-context 0`, and the language code from meta (D-10 unchanged). Both engines emit the
+identical schema; nothing downstream knows which ran. `transcript.json` records the real engine
+per job — it was previously hardcoded to `apple-speechanalyzer`, which would have quietly lied.
+
+**Why — three measured findings, not preference:**
+
+1. **SpeechAnalyzer silently drops speech.** 25–29 spans ≥2 s, ~76–86 s of audio, where Apple
+   emitted nothing. Median RMS in those spans: **−16.6 dBFS**, identical to speech Apple *did*
+   transcribe (−16.7). Not silence being hallucinated into — real conversation being lost. Two
+   independent whisper configurations fill all of them; the mirror check finds Apple recovering
+   4 words across whisper's gaps. ~1.6% of the meeting, with no marker of any kind.
+2. **It loses exactly the vocabulary work notes are made of.** "au FIC" → "aux flics",
+   "Orange Cyberdéfense" → "Och Défense", "Copilot" → "Cyot", "l'ERP" → "le RP", and *Guido*
+   dropped entirely. Every one of those is in `glossary.txt` because it was hand-collected from
+   this meeting. turbo gets them with no prompt and no biasing.
+3. **On ordinary words there is no difference.** Three-way vote: the two whisper runs agree with
+   each other 87.9%, barely above their 86.8% / 85.0% agreement with Apple. Across 428
+   substitutions, large-v3 sided with Apple 182 times and turbo 158. The case rests entirely on
+   (1) and (2), both one-directional and independently confirmed.
+
+**Why turbo and not `large-v3`** (reversing D-09's reasoning, which was never tested on real
+audio): default large-v3 emitted one sentence **45 times across 38% of the meeting timeline** with
+VAD enabled. `--max-context 0` fixes it completely, but even fixed it is 2× slower than turbo and
+no better on vocabulary (Guido 2 vs 3, Orange Cyberdéfense 0 vs 1). The distillation is the
+reliable one here.
+
+**The trade, stated plainly:** Apple's failure mode is *omission* — silent, unrecoverable, and
+invisible in review. whisper's is *fabrication* — loud, and mechanically detectable. We accept
+fabrication risk because it can be caught: `quality.find_repetition` runs on every transcript,
+including cached ones on a resumed job, and routes a looped transcript to `failed/`. Thresholds
+come from the measured runs (clean turbo: 3 repeats / 1 s passes; the loop: 45 repeats / 1231 s
+fails). Nothing catches an omission.
+
+**Accepted costs:**
+- A 1.5 GB model and whisper.cpp enter the bootstrap; `[transcribe].engine` decides which engine's
+  assets get provisioned, so switching engines means re-running `bootstrap.sh`.
+- Transcription goes from ~133× realtime to ~14× — 4 minutes for a one-hour meeting. Irrelevant:
+  the pipeline is async by design and refuses to run during a recording anyway.
+- The 16 kHz downsample returns, scoped inside the whisper adapter rather than as a pipeline stage.
+  D-17's claim that the VAD-timestamp-remapping bug class disappears still holds: whisper.cpp
+  remaps to original-audio time itself, and `test_engines.py` pins that the segment bounds cover
+  their words.
+- **Word timestamps are coarser than SpeechAnalyzer's.** whisper stamps several
+  tokens at a segment's start with zero duration, where Apple gave clean per-word bounds.
+  Sentence splitting and the merge order are unaffected (they use first-start/last-end), but D-15's
+  future jump-to-audio would be less precise. whisper.cpp's `-dtw` flag ran without error and left
+  `t_dtw` at -1 — no measurable gain — so no config knob was shipped for it. **VERIFY** on a newer
+  whisper.cpp before assuming this is permanent.
+- **The glossary is not wired to whisper.** Its prompt mechanism needs context carried across
+  windows, which is what `-mc 0` disables. The file stays (D-18: it documents org vocabulary), and
+  stage 4 logs that it is inactive rather than letting it look load-bearing.
+
+**Consequence for D-18:** its stated evidence was that proper-noun repair "cannot be fixed at
+transcription time with this engine's cheap mechanism". That limitation is Apple-specific, not
+inherent to local ASR — the errors that motivated relaxing the cloud constraint largely do not
+occur with this engine. D-18 is not reversed (D-19's treated-notes layer wants an LLM anyway, and
+the employer policy question is still open), but it should be revisited on its own merits rather
+than treated as forced.
+
+**Escape hatch, unchanged:** `engine = "apple"` restores the previous behaviour in one line. Both
+paths stay tested.

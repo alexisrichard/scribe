@@ -30,8 +30,8 @@ still slack in the calendar.
 **Spec:** `Specs/02-pipeline-worker.md`
 
 - [x] launchd worker, directory state machine, resumability
-- [x] transcription → merge → render → publish → archive (engine: Apple SpeechAnalyzer, D-17 —
-      no VAD/downsample stages)
+- [x] transcription → merge → render → publish → archive (engine selectable, D-21: whisper.cpp
+      large-v3-turbo by default with VAD + repetition tripwire; Apple SpeechAnalyzer retained)
 - [x] `scribe-cal` + `scribe-transcribe` helpers
 - [x] Retention pass (dry-run default)
 - [x] Real-audio test run 2026-07-31: two ~1 h phone-recorded meetings (fr, thick accent; en,

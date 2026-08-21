@@ -21,6 +21,24 @@ ffprobe    = "ffprobe"
 # Language is pinned per job, never auto-detected (D-10). 90% fr / 10% en.
 default_language = "fr"
 
+# "whisper" | "apple" (D-21). Measured on a real 54-minute French meeting:
+# SpeechAnalyzer silently dropped ~1.6% of speech and lost domain proper nouns
+# ("au FIC" -> "aux flics"); whisper large-v3-turbo caught both. See
+# Experiments/2026-08-20-engine-ab-french.md.
+engine = "whisper"
+
+[transcribe.whisper]
+binary     = "whisper-cli"                                   # brew install whisper-cpp
+model      = "~/whisper-models/ggml-large-v3-turbo.bin"      # turbo beat large-v3 on this audio
+vad_model  = "~/whisper-models/ggml-silero-v5.1.2.bin"       # D-11: mandatory for whisper paths
+threads    = 8
+# D-21: leave at 0. whisper.cpp's default carries text across windows, which is
+# how large-v3 emitted one sentence 45 times across 38% of a real meeting.
+max_context = 0
+# No `dtw` knob: whisper.cpp's -dtw flag ran clean but left t_dtw at -1, so it
+# bought nothing measurable. Word stamps are coarser than SpeechAnalyzer's —
+# fine for sentence splitting, weak for a future jump-to-audio (D-21).
+
 [transcribe.locales]
 # job language code -> SpeechTranscriber locale
 fr = "fr-FR"

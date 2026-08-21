@@ -58,16 +58,32 @@ the folder name.
 it is a misfire, not a meeting). Corrupt audio fails here with a readable reason.
 
 ### 3. transcribe
-`scribe-transcribe --audio <track> --locale <pinned> --glossary <file> --output <json>` per
-track, independently.
+Engine-independent: `engines.transcribe_track` dispatches on `[transcribe].engine` and both
+engines return the same schema, so nothing downstream knows which ran. See **D-21** for the
+measured comparison and `Experiments/2026-08-20-engine-ab-french.md` for the raw evidence.
 
-- **Language pinned** from `meta.json` (D-10). Default `fr`. Never auto-detect — the helper
-  has no auto-detect path at all.
-- **Glossary** from `~/.config/scribe/glossary.txt` via `contextualStrings` (D-12/D-17).
-  No length limit found at realistic sizes; biasing observed weak on synthetic proper nouns —
-  judge on real names before escalating to a custom language model.
-- Word-level timestamps + confidence (D-15), in **original-audio time**.
-- Measured ~14× realtime on this machine (M1 Pro, macOS 26.5.1).
+**Default — `whisper` (D-21):** `whisper.cpp` with `ggml-large-v3-turbo`, Metal enabled.
+
+- **Language pinned** from `meta.json` (D-10). Default `fr`. Never auto-detect.
+- **VAD mandatory** (D-11), whisper.cpp's built-in Silero. Timestamps come back in
+  **original-audio time** — whisper.cpp does the remap, so the VAD-remapping bug class stays shut.
+- **`--max-context 0` pinned.** Non-negotiable: on the default, `large-v3` emitted one sentence
+  45 times across 38% of a real 54-minute meeting, with VAD on.
+- 16 kHz mono downsample lives inside the adapter (whisper.cpp reads nothing else). Originals are
+  untouched and archived at full rate.
+- Word-level timestamps + per-word confidence from the token stream (D-15).
+- **Glossary not used on this path** — whisper's prompt needs cross-window context, which `-mc 0`
+  disables. Stage 3 logs this rather than letting the file look active.
+- Measured ~14× realtime (M1 Pro): a one-hour meeting in ~4 minutes.
+
+**Alternative — `apple` (D-17):** `scribe-transcribe --audio <track> --locale <pinned>
+--glossary <file> --output <json>`, wrapping `SpeechAnalyzer`. Locale pinned, glossary via
+`contextualStrings` (measured ineffective on real audio, D-18), ~133× realtime. Retained and
+tested; switch with one config line, then re-run `bootstrap.sh` to provision its models.
+
+**After every track, both engines — repetition tripwire.** `quality.find_repetition` sends the job
+to `failed/` if one line repeats ≥8 times or repeated lines cover >5% of the audio. It runs on
+cached transcripts too, so a resumed job cannot publish a loop written before the check existed.
 
 ### 3b. diarize (D-20)
 Single-track jobs only (dual-track roles are ground truth). sherpa-onnx: pyannote

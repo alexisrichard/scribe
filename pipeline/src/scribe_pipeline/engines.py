@@ -1,0 +1,201 @@
+"""Transcription engines behind one function (D-17's escape hatch, D-21).
+
+Stage 4 does not know which engine ran. Both engines produce the identical
+shape, which is what `merge` and `render` consume:
+
+    {engine, locale, audio_duration_s, elapsed_s,
+     segments: [{start, end, text, words: [{text, start, end, confidence}]}]}
+
+Timestamps are in **original-audio time** for both engines. SpeechAnalyzer
+gives that natively; whisper.cpp remaps its VAD segments back before writing
+JSON. Nothing downstream compensates, so an engine that broke this would
+produce a transcript that reads fine and whose timestamps silently drift.
+
+Engine choice and its evidence: `Experiments/2026-08-20-engine-ab-french.md`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from pathlib import Path
+
+from .config import Config
+from .util import ToolError, atomic_write_json, ffprobe_duration_s, read_json, run
+
+log = logging.getLogger("scribe")
+
+# whisper.cpp emits these in the token stream; they are markup, not speech.
+_SPECIAL_PREFIXES = ("[_", "<|")
+# Whole-segment noise markers whisper.cpp emits for non-speech it declined to
+# transcribe. Keeping them would put "[BLANK_AUDIO]" in a meeting note.
+_NOISE_SEGMENTS = {"[blank_audio]", "[silence]", "(silence)", "[music]", "(musique)"}
+
+
+def transcribe_track(cfg: Config, audio: Path, *, language: str, locale: str,
+                     out: Path, work_prefix: Path, duration_s: float) -> dict:
+    """Transcribe one track to `out` in the engine-independent schema."""
+    if cfg.transcribe_engine == "apple":
+        return _apple(cfg, audio, locale=locale, out=out, duration_s=duration_s)
+    if cfg.transcribe_engine == "whisper":
+        return _whisper(cfg, audio, language=language, locale=locale, out=out,
+                        work_prefix=work_prefix, duration_s=duration_s)
+    raise ToolError(f"unknown transcribe engine {cfg.transcribe_engine!r}")
+
+
+# --- Apple SpeechAnalyzer (D-17) ---------------------------------------------
+
+def _apple(cfg: Config, audio: Path, *, locale: str, out: Path, duration_s: float) -> dict:
+    cmd = [
+        cfg.tool_transcribe,
+        "--audio", str(audio),
+        "--locale", locale,
+        "--output", str(out),
+    ]
+    if cfg.glossary.exists():
+        cmd += ["--glossary", str(cfg.glossary)]
+    # ~133x realtime measured on a 54-minute meeting; the slack is for a
+    # first-run model download, which can take minutes on a slow link.
+    run(cmd, timeout_s=duration_s * 2 + 600)
+    return read_json(out)
+
+
+# --- whisper.cpp (D-21) -------------------------------------------------------
+
+def _whisper(cfg: Config, audio: Path, *, language: str, locale: str, out: Path,
+             work_prefix: Path, duration_s: float) -> dict:
+    """whisper.cpp, VAD mandatory (D-11), `--max-context 0` pinned (D-21).
+
+    The engine owns its own input requirements: whisper.cpp reads 16 kHz mono
+    16-bit WAV only, so the downsample lives here rather than as a pipeline
+    stage. Originals are never touched — D-14 archives them at full rate.
+    """
+    for label, path in (("model", cfg.whisper_model), ("vad_model", cfg.whisper_vad_model)):
+        if not path.exists():
+            raise ToolError(
+                f"whisper {label} not found at {path} — run bootstrap.sh, or fix "
+                f"[transcribe.whisper] in the config"
+            )
+
+    prepared = work_prefix.with_name(work_prefix.name + "-16k.wav")
+    if not prepared.exists():
+        # Convert to a temp name and rename: a job interrupted mid-downsample
+        # must not leave a truncated wav that the existence guard then trusts
+        # forever, silently transcribing half a meeting on resume.
+        partial = prepared.with_suffix(".wav.part")
+        # -f wav is required, not decoration: ffmpeg picks the muxer from the
+        # extension and ".part" means nothing to it.
+        run([cfg.tool_ffmpeg, "-y", "-loglevel", "error", "-i", str(audio),
+             "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", str(partial)],
+            timeout_s=duration_s + 600)
+        partial.rename(prepared)
+
+    raw_prefix = work_prefix.with_name(work_prefix.name + "-raw")
+    raw_json = raw_prefix.with_suffix(".json")
+    cmd = [
+        cfg.whisper_binary,
+        "-m", str(cfg.whisper_model),
+        "-f", str(prepared),
+        "-l", language,                       # pinned, never auto (D-10)
+        "-t", str(cfg.whisper_threads),
+        # D-21: the default carries text context across windows, which is how
+        # large-v3 emitted one sentence 45 times over 38% of a real meeting.
+        "-mc", str(cfg.whisper_max_context),
+        "--vad", "-vm", str(cfg.whisper_vad_model),   # D-11, mandatory here
+        "-oj", "-ojf", "-of", str(raw_prefix),
+    ]
+    started = time.monotonic()
+    # Slowest measured configuration was 5.4x realtime; 1x duration is ~5x the
+    # observed need, and the floor covers model load on short tracks.
+    run(cmd, timeout_s=duration_s + 900)
+    elapsed = time.monotonic() - started
+
+    result = _from_whisper_json(
+        read_json(raw_json),
+        engine=f"whisper.cpp/{cfg.whisper_model.stem}",
+        locale=locale,
+        audio_duration_s=duration_s,
+        elapsed_s=elapsed,
+    )
+    atomic_write_json(out, result)
+    # The 16 kHz copy is derivable and large (~100 MB/hour/track). The raw
+    # whisper JSON is small and stays for forensics.
+    prepared.unlink(missing_ok=True)
+    return result
+
+
+def _from_whisper_json(raw: dict, *, engine: str, locale: str,
+                       audio_duration_s: float, elapsed_s: float) -> dict:
+    segments = []
+    for item in raw.get("transcription", []):
+        text = item.get("text", "").strip()
+        if not text or text.lower() in _NOISE_SEGMENTS:
+            continue
+        words = _words_from_tokens(item.get("tokens", []))
+        start = item["offsets"]["from"] / 1000.0
+        end = item["offsets"]["to"] / 1000.0
+        if words:
+            # Token stamps are finer than the segment's own and occasionally
+            # fall outside it; trust the words, which is what merge() reads.
+            start = min(start, words[0]["start"])
+            end = max(end, words[-1]["end"])
+        segments.append({"start": start, "end": end, "text": text, "words": words})
+
+    return {
+        "engine": engine,
+        "locale": locale,
+        "audio_duration_s": audio_duration_s,
+        "elapsed_s": elapsed_s,
+        "segments": segments,
+    }
+
+
+def _words_from_tokens(tokens: list[dict]) -> list[dict]:
+    """Assemble whisper's sub-word tokens into words.
+
+    A token carrying a leading space opens a new word; anything else continues
+    the current one ("Cyber" + "défense"). Confidence is the mean of the
+    contributing tokens' probabilities.
+    """
+    words: list[dict] = []
+    parts: list[str] = []
+    probs: list[float] = []
+    start = end = 0.0
+
+    def flush() -> None:
+        nonlocal parts, probs
+        text = "".join(parts).strip()
+        if text:
+            words.append({
+                "text": text,
+                "start": start,
+                "end": max(end, start),
+                "confidence": round(sum(probs) / len(probs), 4) if probs else None,
+            })
+        parts, probs = [], []
+
+    for token in tokens:
+        text = token.get("text", "")
+        if not text or text.startswith(_SPECIAL_PREFIXES):
+            continue
+        token_start = token["offsets"]["from"] / 1000.0
+        token_end = token["offsets"]["to"] / 1000.0
+        if text.startswith(" ") and parts:
+            flush()
+        if not parts:
+            start = token_start
+        end = token_end
+        parts.append(text)
+        if (p := token.get("p")) is not None:
+            probs.append(float(p))
+    flush()
+
+    # merge() takes words[0]["start"] and words[-1]["end"] as the sentence
+    # bounds, so a non-monotonic stamp would produce a backwards segment.
+    for previous, word in zip(words, words[1:]):
+        if word["start"] < previous["start"]:
+            word["start"] = previous["start"]
+        if word["end"] < word["start"]:
+            word["end"] = word["start"]
+    return words
