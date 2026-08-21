@@ -78,17 +78,55 @@ def test_word_timestamps_are_monotonic():
     assert words[1]["end"] >= words[1]["start"]
 
 
-def test_segment_bounds_widen_to_cover_words():
-    """Token stamps can fall outside the segment's own offsets (observed in the
-    D-21 corpus: token at 7.88 s inside a segment starting at 8.76 s)."""
+def test_vad_token_offsets_are_moved_onto_the_segment_clock():
+    """The bug the first cut of D-21 shipped, pinned against REAL whisper output.
+
+    whisper.cpp --vad remaps segment offsets back to file time but leaves token
+    offsets in VAD-filtered time. The fixture is genuine `whisper-cli --vad`
+    output on 40 s of digital silence followed by real speech: the segment says
+    40030 ms, its own first token says 60 ms. Believing the token drifts every
+    word stamp by the removed silence — and it reads perfectly while doing it.
+
+    Hand-built token JSON cannot catch this, which is exactly why the first
+    version of this test asserted the corrupted value was correct.
+    """
+    raw = json.loads((Path(__file__).parent / "fixtures" / "whisper-vad-offset.json").read_text())
+    result = engines._from_whisper_json(raw, engine="e", locale="fr-FR",
+                                        audio_duration_s=80.0, elapsed_s=1)
+    first = result["segments"][0]
+    assert first["start"] == pytest.approx(40.03)          # speech really starts at 40 s
+    assert first["words"][0]["start"] == pytest.approx(first["start"], abs=0.05)
+    for segment in result["segments"]:
+        for word in segment["words"]:
+            assert segment["start"] <= word["start"] <= word["end"] <= segment["end"], word
+
+
+def test_no_word_precedes_its_segment_or_runs_backwards():
+    """merge() sorts on word times across tracks (D-13); each track has its own
+    VAD, so a drifting clock scrambles Me/Them order with no error anywhere."""
+    raw = json.loads((Path(__file__).parent / "fixtures" / "whisper-vad-offset.json").read_text())
+    result = engines._from_whisper_json(raw, engine="e", locale="fr-FR",
+                                        audio_duration_s=80.0, elapsed_s=1)
+    for segment in result["segments"]:
+        starts = [w["start"] for w in segment["words"]]
+        assert starts == sorted(starts)
+        sentences = stages._split_sentences(segment)
+        for sentence in sentences:
+            assert sentence["start"] >= segment["start"] - 1e-9
+            assert sentence["end"] <= segment["end"] + 1e-9
+
+
+def test_shift_is_a_noop_if_whisper_ever_fixes_token_offsets():
+    """Forward-compatibility: if upstream starts remapping tokens too, the shift
+    goes to ~0 rather than corrupting correct stamps."""
     raw = {"transcription": [whisper_segment(
-        " notamment sur", 8760, [(" notamment", 7880, 8250, 0.99), (" sur", 8300, 8520, 0.99)],
+        " déjà correct", 40030,
+        [(" déjà", 40030, 40300, 0.9), (" correct", 40300, 40800, 0.9)],
     )]}
     segment = engines._from_whisper_json(raw, engine="e", locale="fr-FR",
-                                         audio_duration_s=10, elapsed_s=1)["segments"][0]
-    assert segment["start"] == pytest.approx(7.88)
-    assert segment["start"] <= segment["words"][0]["start"]
-    assert segment["end"] >= segment["words"][-1]["end"]
+                                         audio_duration_s=80, elapsed_s=1)["segments"][0]
+    assert segment["words"][0]["start"] == pytest.approx(40.03)
+    assert segment["words"][1]["start"] == pytest.approx(40.30)
 
 
 def test_output_matches_the_engine_independent_schema():
@@ -140,6 +178,30 @@ def test_repetition_passes_the_measured_clean_turbo_run():
     assert quality.find_repetition(segments, audio_duration_s=3237) is None
 
 
+def test_repetition_catches_short_line_floods():
+    """The canonical French Whisper hallucination is three words long, so a
+    word-count rule cannot see it. 'Merci.' loops are the same shape."""
+    subs = loop_segments("Sous-titrage Société Radio-Canada", 200, 8.0)
+    finding = quality.find_repetition(subs, audio_duration_s=1700)
+    assert finding is not None and finding["rule"] == "flood"
+    merci = quality.find_repetition(loop_segments("Merci.", 400, 0.3), audio_duration_s=1700)
+    assert merci is not None and merci["rule"] == "flood"
+
+
+def test_repetition_allows_genuine_backchannel_in_a_short_job():
+    """A two-minute job with three real repeats must not be routed to failed/ —
+    min_duration_s is 30 s, so short jobs are in scope."""
+    assert quality.find_repetition(
+        loop_segments("oui oui oui tout à fait", 3, 3.0), audio_duration_s=120) is None
+
+
+def test_repetition_allows_a_common_line_recurring_across_a_long_meeting():
+    segments = loop_segments("D'accord.", 12, 1.0)
+    segments += [{"start": 50 + i, "end": 51 + i, "text": f"phrase {i}", "words": []}
+                 for i in range(400)]
+    assert quality.find_repetition(segments, audio_duration_s=3237) is None
+
+
 def test_repetition_catches_a_short_meeting_loop_by_count():
     """A loop in a short job may not cross the span threshold; count catches it."""
     segments = loop_segments("la même phrase encore et encore", 9, 0.5)
@@ -164,10 +226,20 @@ def test_unknown_engine_in_config_is_rejected_at_load(tmp_path: Path):
 
 
 def test_engine_name_reports_what_actually_ran(cfg: Config):
-    assert cfg.engine_name == "apple-speechanalyzer"
     whisper = Config(**{**cfg.__dict__, "transcribe_engine": "whisper",
                         "whisper_model": Path("/m/ggml-large-v3-turbo.bin")})
     assert whisper.engine_name == "whisper.cpp/ggml-large-v3-turbo"
+    apple = Config(**{**cfg.__dict__, "transcribe_engine": "apple"})
+    assert apple.engine_name == "apple-speechanalyzer"
+
+
+def test_config_default_engine_matches_the_documented_default(tmp_path: Path):
+    """A config predating D-21 has no engine key. Code default and docs must
+    agree, or the deployed worker runs an engine the brief does not describe."""
+    path = tmp_path / "config.toml"
+    path.write_text('[paths]\njobs_root="~/j"\narchive="~/a"\nvault="~/v"\nglossary="~/g.txt"\n'
+                    '[transcribe]\ndefault_language="fr"\n')
+    assert load(path).transcribe_engine == "whisper"
 
 
 def test_missing_whisper_model_names_the_path(cfg: Config, tmp_path: Path):
@@ -179,21 +251,49 @@ def test_missing_whisper_model_names_the_path(cfg: Config, tmp_path: Path):
                                  duration_s=60)
 
 
-def test_transcribe_stage_fails_a_looped_transcript(cfg: Config, monkeypatch):
-    """End of the chain: a looping engine must land the job in failed/, not the vault."""
-    job = make_job(cfg)
+def write_transcript(job, role: str, segments: list[dict], engine="whisper.cpp/x") -> None:
     job.work.mkdir(parents=True, exist_ok=True)
+    (job.work / f"transcript-{role}.json").write_text(json.dumps(
+        {"engine": engine, "locale": "fr-FR", "audio_duration_s": 3237.0,
+         "elapsed_s": 1.0, "segments": segments}))
 
-    def fake(cfg, audio, *, language, locale, out, work_prefix, duration_s):
-        result = {"engine": "whisper.cpp/x", "locale": locale, "audio_duration_s": 3237.0,
-                  "elapsed_s": 1.0,
-                  "segments": loop_segments("une phrase répétée sans fin ici", 45, 27.4)}
-        out.write_text(json.dumps(result))
-        return result
 
-    monkeypatch.setattr(engines, "transcribe_track", fake)
+def test_check_stage_fails_a_looped_transcript(cfg: Config):
+    """End of the chain: a looping engine lands the job in failed/, not the vault."""
+    job = make_job(cfg)
+    for role in ("mic", "sys"):
+        write_transcript(job, role, loop_segments("une phrase répétée sans fin ici", 45, 27.4))
     with pytest.raises(stages.StageError, match="looped"):
-        stages.transcribe(cfg, job)
+        stages.check(cfg, job)
+
+
+def test_check_runs_for_jobs_whose_transcribe_already_completed():
+    """The reason check is its own stage: a job interrupted after transcribe (or
+    written by the pre-D-21 code) resumes PAST transcribe. A tail on transcribe
+    would never see it."""
+    names = [name for name, _ in stages.PIPELINE]
+    assert names.index("check") == names.index("transcribe") + 1
+    assert names.index("check") < names.index("render")
+
+
+def test_check_passes_a_clean_transcript(cfg: Config):
+    job = make_job(cfg)
+    for role in ("mic", "sys"):
+        write_transcript(job, role, [{"start": i, "end": i + 1, "text": f"ligne {i}", "words": []}
+                                     for i in range(50)])
+    assert stages.check(cfg, job)["segments_checked"] == {"mic": 50, "sys": 50}
+
+
+def test_transcribe_reports_the_engine_that_made_the_bytes(cfg: Config):
+    """Provenance (D-17) must come from the cached transcripts, not from what
+    the config says now — a job can be resumed after an engine switch."""
+    job = make_job(cfg)
+    for role in ("mic", "sys"):
+        write_transcript(job, role, [{"start": 0, "end": 1, "text": "a", "words": []}],
+                         engine="apple-speechanalyzer")
+    whisper = Config(**{**cfg.__dict__, "transcribe_engine": "whisper"})
+    result = stages.transcribe(whisper, job)
+    assert result["engine"] == "apple-speechanalyzer"   # not the configured whisper
 
 
 def test_whisper_command_pins_the_two_non_negotiables(cfg: Config, tmp_path: Path, monkeypatch):

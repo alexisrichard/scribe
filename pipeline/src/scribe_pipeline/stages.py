@@ -156,8 +156,34 @@ def transcribe(cfg: Config, job: Job) -> dict:
         log.info("%s: transcribed %s with %s (%s)", job.id, role,
                  result.get("engine", cfg.engine_name), stats[role])
 
-    # Runs on cached transcripts too: a resumed job must not publish a loop
-    # that was written before the check existed.
+    # SHOULD-FIX 6: report the engine that produced the bytes, not the one the
+    # config names now. A job interrupted under one engine and resumed under
+    # another keeps cached transcripts from the first.
+    produced_by = sorted({
+        read_json(job.work / f"transcript-{t['role']}.json").get("engine", cfg.engine_name)
+        for t in meta["tracks"]
+    })
+    if len(produced_by) > 1:
+        log.warning("%s: tracks were transcribed by different engines: %s",
+                    job.id, ", ".join(produced_by))
+
+    return {"locale": locale, "language": language, "engine": " + ".join(produced_by),
+            "tracks": stats, **({"detected": detected} if detected else {})}
+
+
+# --- 3c. check --------------------------------------------------------------
+
+def check(cfg: Config, job: Job) -> dict:
+    """Refuse to publish a looped transcript (D-21).
+
+    Its own stage rather than a tail on `transcribe`, deliberately: a job whose
+    `transcribe` completed before this check existed resumes *past* transcribe,
+    and a stage name absent from every existing progress.json runs exactly once
+    for old and new jobs alike.
+    """
+    meta = job.meta()
+    durations = (job.stage_result("probe") or {}).get("durations_s", {})
+    checked = {}
     for track in meta["tracks"]:
         role = track["role"]
         transcript = read_json(job.work / f"transcript-{role}.json")
@@ -167,9 +193,8 @@ def transcribe(cfg: Config, job: Job) -> dict:
         )
         if finding is not None:
             raise StageError(f"{role}: {quality.describe(finding)}")
-
-    return {"locale": locale, "language": language, "engine": cfg.engine_name,
-            "tracks": stats, **({"detected": detected} if detected else {})}
+        checked[role] = len(transcript["segments"])
+    return {"segments_checked": checked}
 
 
 def _resolve_language(cfg: Config, job: Job, meta: dict) -> tuple[str, dict | None]:
@@ -574,6 +599,7 @@ PIPELINE = [
     ("validate", validate),
     ("probe", probe),
     ("transcribe", transcribe),
+    ("check", check),
     ("diarize", diarize),
     ("merge", merge),
     ("enrich", enrich),

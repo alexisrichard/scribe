@@ -361,9 +361,13 @@ fails). Nothing catches an omission.
 - Transcription goes from ~133× realtime to ~14× — 4 minutes for a one-hour meeting. Irrelevant:
   the pipeline is async by design and refuses to run during a recording anyway.
 - The 16 kHz downsample returns, scoped inside the whisper adapter rather than as a pipeline stage.
-  D-17's claim that the VAD-timestamp-remapping bug class disappears still holds: whisper.cpp
-  remaps to original-audio time itself, and `test_engines.py` pins that the segment bounds cover
-  their words.
+  **D-17's claim that the VAD-timestamp-remapping bug class disappears does NOT hold for this
+  engine.** whisper.cpp remaps *segment* offsets out of VAD-filtered time but leaves *token*
+  offsets in it (verified on 1.9.2: 40 s of silence then speech gives segment `from: 40030` whose
+  own first token reports `from: 60`). The first cut of this change believed the tokens and drifted
+  every word stamp by the accumulated removed silence — 14 s on a 180 s clip — which reads
+  perfectly and is entirely wrong. `engines._shift_into_segment` now moves tokens onto the segment
+  clock; a fixture from real `--vad` output pins it. Re-verify on every whisper.cpp upgrade.
 - **Word timestamps are coarser than SpeechAnalyzer's.** whisper stamps several
   tokens at a segment's start with zero duration, where Apple gave clean per-word bounds.
   Sentence splitting and the merge order are unaffected (they use first-start/last-end), but D-15's

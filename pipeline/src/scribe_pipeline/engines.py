@@ -6,10 +6,14 @@ shape, which is what `merge` and `render` consume:
     {engine, locale, audio_duration_s, elapsed_s,
      segments: [{start, end, text, words: [{text, start, end, confidence}]}]}
 
-Timestamps are in **original-audio time** for both engines. SpeechAnalyzer
-gives that natively; whisper.cpp remaps its VAD segments back before writing
-JSON. Nothing downstream compensates, so an engine that broke this would
-produce a transcript that reads fine and whose timestamps silently drift.
+Timestamps must leave here in **original-audio time**. Nothing downstream
+compensates, and an engine that gets this wrong produces a transcript that
+reads perfectly and whose timestamps silently drift.
+
+SpeechAnalyzer gives original-audio time natively. whisper.cpp under `--vad`
+does *not*: it remaps **segment** offsets back to file time but leaves the
+**token** offsets inside them in VAD-filtered time. `_shift_into_segment` is
+what closes that gap — see its docstring for the measurement.
 
 Engine choice and its evidence: `Experiments/2026-08-20-engine-ab-french.md`.
 """
@@ -30,7 +34,8 @@ log = logging.getLogger("scribe")
 _SPECIAL_PREFIXES = ("[_", "<|")
 # Whole-segment noise markers whisper.cpp emits for non-speech it declined to
 # transcribe. Keeping them would put "[BLANK_AUDIO]" in a meeting note.
-_NOISE_SEGMENTS = {"[blank_audio]", "[silence]", "(silence)", "[music]", "(musique)"}
+_NOISE_SEGMENTS = {"[blank_audio]", "[silence]", "(silence)",
+                   "[music]", "[musique]", "(musique)", "[sous-titres]"}
 
 
 def transcribe_track(cfg: Config, audio: Path, *, language: str, locale: str,
@@ -132,14 +137,13 @@ def _from_whisper_json(raw: dict, *, engine: str, locale: str,
         text = item.get("text", "").strip()
         if not text or text.lower() in _NOISE_SEGMENTS:
             continue
-        words = _words_from_tokens(item.get("tokens", []))
-        start = item["offsets"]["from"] / 1000.0
-        end = item["offsets"]["to"] / 1000.0
-        if words:
-            # Token stamps are finer than the segment's own and occasionally
-            # fall outside it; trust the words, which is what merge() reads.
-            start = min(start, words[0]["start"])
-            end = max(end, words[-1]["end"])
+        try:
+            start = item["offsets"]["from"] / 1000.0
+            end = item["offsets"]["to"] / 1000.0
+            words = _shift_into_segment(
+                _words_from_tokens(item.get("tokens", [])), start, end)
+        except (KeyError, TypeError) as e:
+            raise ToolError(f"malformed whisper JSON: {e!r} in segment {text[:60]!r}") from e
         segments.append({"start": start, "end": end, "text": text, "words": words})
 
     return {
@@ -157,6 +161,10 @@ def _words_from_tokens(tokens: list[dict]) -> list[dict]:
     A token carrying a leading space opens a new word; anything else continues
     the current one ("Cyber" + "défense"). Confidence is the mean of the
     contributing tokens' probabilities.
+
+    Stamps come out in whatever clock whisper used; `_shift_into_segment` is
+    what puts them on the file's clock. This function makes no ordering promise
+    beyond each word's own end >= its start.
     """
     words: list[dict] = []
     parts: list[str] = []
@@ -191,11 +199,33 @@ def _words_from_tokens(tokens: list[dict]) -> list[dict]:
             probs.append(float(p))
     flush()
 
-    # merge() takes words[0]["start"] and words[-1]["end"] as the sentence
-    # bounds, so a non-monotonic stamp would produce a backwards segment.
-    for previous, word in zip(words, words[1:]):
-        if word["start"] < previous["start"]:
-            word["start"] = previous["start"]
-        if word["end"] < word["start"]:
-            word["end"] = word["start"]
+    return words
+
+
+def _shift_into_segment(words: list[dict], seg_start: float, seg_end: float) -> list[dict]:
+    """Move token stamps onto the segment's clock, then clamp them into it.
+
+    **whisper.cpp (verified on 1.9.2) remaps SEGMENT offsets out of VAD-filtered
+    time but leaves TOKEN offsets in it.** On a file of 40 s silence followed by
+    speech, the first segment reports `from: 40030` while its own first token
+    reports `from: 60`. Believing the tokens puts every word — and therefore
+    every `[HH:MM:SS]` in the note, every D-15 word stamp, and the cross-track
+    sort order in merge() — early by the accumulated removed silence, growing
+    through the meeting. It reads perfectly and is entirely wrong.
+
+    The shift is exact at the segment boundary. A VAD gap falling *inside* a
+    segment would leave residual drift, which the clamp bounds to that one
+    segment rather than letting it accumulate.
+
+    Re-verify on every whisper.cpp upgrade: if upstream starts remapping tokens
+    too, `shift` goes to ~0 and this becomes a no-op rather than a corruption.
+    """
+    if not words:
+        return words
+    shift = seg_start - words[0]["start"]
+    previous_end = seg_start
+    for word in words:
+        word["start"] = min(max(word["start"] + shift, previous_end), seg_end)
+        word["end"] = min(max(word["end"] + shift, word["start"]), seg_end)
+        previous_end = word["start"]
     return words

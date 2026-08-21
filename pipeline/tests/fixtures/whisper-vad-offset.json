@@ -1,0 +1,103 @@
+{
+  "_source": "whisper-cli 1.9.2, ggml-large-v3-turbo, --vad, on 40s digital silence followed by 40s of a real French meeting. Speech starts at 40.0s. Note the segment offsets are in file time and the token offsets are NOT.",
+  "transcription": [
+    {
+      "offsets": {
+        "from": 40030,
+        "to": 46400
+      },
+      "text": " par hasard, on va dire ça comme ça. À la force de chercher, on s'est égaré. C'est",
+      "tokens": [
+        {
+          "text": " par",
+          "offsets": {
+            "from": 60,
+            "to": 160
+          },
+          "p": 0.738016
+        },
+        {
+          "text": " has",
+          "offsets": {
+            "from": 160,
+            "to": 320
+          },
+          "p": 0.996276
+        },
+        {
+          "text": "ard",
+          "offsets": {
+            "from": 320,
+            "to": 480
+          },
+          "p": 0.999533
+        },
+        {
+          "text": ",",
+          "offsets": {
+            "from": 480,
+            "to": 530
+          },
+          "p": 0.495568
+        },
+        {
+          "text": " on",
+          "offsets": {
+            "from": 680,
+            "to": 680
+          },
+          "p": 0.587737
+        }
+      ]
+    },
+    {
+      "offsets": {
+        "from": 46400,
+        "to": 51390
+      },
+      "text": " le propre des chercheurs, s'ils ne sont pas encadrés, c'est que ça parle de tous",
+      "tokens": [
+        {
+          "text": " le",
+          "offsets": {
+            "from": 6080,
+            "to": 6160
+          },
+          "p": 0.993165
+        },
+        {
+          "text": " propre",
+          "offsets": {
+            "from": 6160,
+            "to": 6540
+          },
+          "p": 0.958993
+        },
+        {
+          "text": " des",
+          "offsets": {
+            "from": 6790,
+            "to": 6790
+          },
+          "p": 0.954245
+        },
+        {
+          "text": " cherche",
+          "offsets": {
+            "from": 6810,
+            "to": 7280
+          },
+          "p": 0.992915
+        },
+        {
+          "text": "urs",
+          "offsets": {
+            "from": 7280,
+            "to": 7490
+          },
+          "p": 0.999659
+        }
+      ]
+    }
+  ]
+}

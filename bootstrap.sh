@@ -18,7 +18,6 @@ step "checking prerequisites"
 for tool in ffmpeg ffprobe uv swift; do
     command -v "$tool" >/dev/null || { echo "missing: $tool (brew install ffmpeg uv; Xcode for swift)"; exit 1; }
 done
-sw_vers -productVersion | grep -q '^2[6-9]\|^[3-9]' || { echo "macOS 26+ required (SpeechAnalyzer)"; exit 1; }
 
 step "building Swift helpers (scribe-transcribe, scribe-cal)"
 (cd "$REPO/swift" && swift build -c release)
@@ -83,7 +82,8 @@ with open(os.path.expanduser("~/.config/scribe/config.toml"), "rb") as f:
     cfg = tomllib.load(f)
 t = cfg.get("transcribe", {})
 w = t.get("whisper", {})
-print(t.get("engine", "apple"))
+print(t.get("engine", "whisper"))
+print(w.get("binary", "whisper-cli"))
 print(os.path.expanduser(w.get("model", "~/whisper-models/ggml-large-v3-turbo.bin")))
 print(os.path.expanduser(w.get("vad_model", "~/whisper-models/ggml-silero-v5.1.2.bin")))
 print(" ".join(t.get("locales", {"fr": "fr-FR"}).values()))
@@ -91,14 +91,23 @@ CFG
 )
 ENGINE_LINES=(${(f)ENGINE_CFG})
 ENGINE=$ENGINE_LINES[1]
-WHISPER_MODEL=$ENGINE_LINES[2]
-WHISPER_VAD=$ENGINE_LINES[3]
-LOCALES=(${=ENGINE_LINES[4]})
+WHISPER_BIN=$ENGINE_LINES[2]
+WHISPER_MODEL=$ENGINE_LINES[3]
+WHISPER_VAD=$ENGINE_LINES[4]
+LOCALES=(${=ENGINE_LINES[5]})
+
+# An existing config predating D-21 has no [transcribe].engine key. It now
+# resolves to "whisper" — say so loudly rather than silently changing which
+# engine transcribes the user's meetings.
+if ! grep -qE '^\s*engine\s*=' "$CONFIG_DIR/config.toml"; then
+    echo "    NOTE: $CONFIG_DIR/config.toml has no [transcribe].engine key."
+    echo "          Defaulting to \"whisper\" (D-21). Add engine = \"apple\" to keep SpeechAnalyzer."
+fi
 
 if [[ "$ENGINE" == "whisper" ]]; then
     # D-21. Re-run bootstrap after switching [transcribe].engine — each engine
     # fetches only what it needs.
-    command -v whisper-cli >/dev/null || brew install whisper-cpp
+    command -v "$WHISPER_BIN" >/dev/null || brew install whisper-cpp
     mkdir -p "${WHISPER_MODEL:h}" "${WHISPER_VAD:h}"
     # Download to temp then move: an interrupted download must never leave a
     # partial file that the existence guard then trusts forever.
@@ -113,6 +122,8 @@ if [[ "$ENGINE" == "whisper" ]]; then
         mv "$WHISPER_VAD.part" "$WHISPER_VAD"
     fi
 else
+    sw_vers -productVersion | grep -q '^2[6-9]\|^[3-9]' \
+        || { echo "macOS 26+ required for the apple engine (SpeechAnalyzer)"; exit 1; }
     for locale in $LOCALES; do
         "$BIN_DIR/scribe-transcribe" --prepare --locale "$locale"
     done

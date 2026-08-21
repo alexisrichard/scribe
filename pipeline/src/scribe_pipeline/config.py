@@ -34,8 +34,8 @@ class Config:
 
     default_language: str
 
-    # Which engine stage 4 shells out to: "apple" | "whisper" (D-21).
-    transcribe_engine: str = "apple"
+    # Which engine stage 3 shells out to: "whisper" | "apple" (D-21).
+    transcribe_engine: str = "whisper"
     whisper_binary: str = "whisper-cli"
     whisper_model: Path = Path("~/whisper-models/ggml-large-v3-turbo.bin").expanduser()
     whisper_vad_model: Path = Path("~/whisper-models/ggml-silero-v5.1.2.bin").expanduser()
@@ -181,7 +181,7 @@ def load(path: Path | None = None) -> Config:
         tool_ffmpeg=tools.get("ffmpeg", "ffmpeg"),
         tool_ffprobe=tools.get("ffprobe", "ffprobe"),
         default_language=transcribe.get("default_language", "fr"),
-        transcribe_engine=_engine(transcribe.get("engine", "apple"), path),
+        transcribe_engine=_engine(transcribe.get("engine", "whisper"), path),
         whisper_binary=str(whisper.get("binary", "whisper-cli")),
         whisper_model=_expand(whisper.get("model", "~/whisper-models/ggml-large-v3-turbo.bin")),
         whisper_vad_model=_expand(

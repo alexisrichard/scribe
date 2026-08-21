@@ -6,12 +6,15 @@ Python (`pipeline/`), run as a launchd agent. Consumes job folders, produces mar
 the vault and Opus audio in the archive. This is the only component that knows about
 transcription engines, Obsidian, or retention.
 
-**Engine: Apple SpeechAnalyzer via the `scribe-transcribe` helper (D-17), not whisper.cpp.**
-This changed two things from the original draft of this spec: there is **no VAD stage** and
-**no 16 kHz downsample** — both were mitigations for Whisper failure modes, and SpeechAnalyzer
-takes original files and emits original-audio timestamps directly. The VAD-timestamp-remapping
-problem this spec warned about no longer exists. See D-17 for the accepted costs (chiefly:
-French accuracy on real meetings still to be judged; glossary biasing observed weak).
+**Engine: whisper.cpp `large-v3-turbo`, selectable, with Apple SpeechAnalyzer retained (D-21;
+supersedes D-17's engine choice).** `[transcribe].engine` picks one; both emit the same schema.
+
+VAD and the 16 kHz downsample are **not pipeline stages** — they are whisper's input
+requirements and live inside its adapter in `engines.py`. **The VAD-timestamp problem this spec
+warned about is real and had to be handled explicitly:** whisper.cpp remaps *segment* offsets out
+of VAD-filtered time but leaves *token* offsets in it, so the adapter shifts tokens onto the
+segment clock. Verified on whisper.cpp 1.9.2 (40 s silence + speech: segment `from: 40030`, its
+own first token `from: 60`). Re-verify on every whisper.cpp upgrade.
 
 ---
 
@@ -65,8 +68,11 @@ measured comparison and `Experiments/2026-08-20-engine-ab-french.md` for the raw
 **Default — `whisper` (D-21):** `whisper.cpp` with `ggml-large-v3-turbo`, Metal enabled.
 
 - **Language pinned** from `meta.json` (D-10). Default `fr`. Never auto-detect.
-- **VAD mandatory** (D-11), whisper.cpp's built-in Silero. Timestamps come back in
-  **original-audio time** — whisper.cpp does the remap, so the VAD-remapping bug class stays shut.
+- **VAD mandatory** (D-11), whisper.cpp's built-in Silero. Segment offsets come back in
+  original-audio time; **token offsets do not** — `engines._shift_into_segment` moves them onto
+  the segment clock and clamps them there. Without it every note timestamp and every D-15 word
+  stamp drifts by the accumulated removed silence, and dual-track merge order scrambles because
+  each track has its own VAD. Pinned by a fixture built from real `--vad` output.
 - **`--max-context 0` pinned.** Non-negotiable: on the default, `large-v3` emitted one sentence
   45 times across 38% of a real 54-minute meeting, with VAD on.
 - 16 kHz mono downsample lives inside the adapter (whisper.cpp reads nothing else). Originals are
@@ -81,9 +87,17 @@ measured comparison and `Experiments/2026-08-20-engine-ab-french.md` for the raw
 `contextualStrings` (measured ineffective on real audio, D-18), ~133× realtime. Retained and
 tested; switch with one config line, then re-run `bootstrap.sh` to provision its models.
 
-**After every track, both engines — repetition tripwire.** `quality.find_repetition` sends the job
-to `failed/` if one line repeats ≥8 times or repeated lines cover >5% of the audio. It runs on
-cached transcripts too, so a resumed job cannot publish a loop written before the check existed.
+### 3c. check — repetition tripwire (D-21)
+
+Its own stage, engine-independent. `quality.find_repetition` sends the job to `failed/` on any of:
+a line repeated ≥25 times (**flood** — catches "Sous-titrage Société Radio-Canada" and bare
+"Merci." loops, too short for a word-count rule); a ≥5-word line repeated ≥8 times (**count**);
+or repeated lines covering >20% of the audio (**coverage**). Thresholds sit above the measured
+false-positive case (genuine backchannel, 7.5%) and below the real loop (38%).
+
+A separate stage on purpose: a job whose `transcribe` completed under the pre-D-21 code resumes
+*past* transcribe, and a stage name absent from every existing `progress.json` runs exactly once
+for old and new jobs alike.
 
 ### 3b. diarize (D-20)
 Single-track jobs only (dual-track roles are ground truth). sherpa-onnx: pyannote
