@@ -1,0 +1,21 @@
+{
+  "_source": "whisper-cli 1.9.2, ggml-large-v3-turbo, -l fr, NO --vad, on 40 s of digitally silent audio (every sample zero). Reproduced 2026-08-21. Nobody said anything; the model emitted subtitle boilerplate.",
+  "transcription": [
+    {
+      "offsets": {
+        "from": 0,
+        "to": 29980
+      },
+      "text": " Sous-titrage Société Radio-Canada",
+      "tokens": []
+    },
+    {
+      "offsets": {
+        "from": 30000,
+        "to": 59980
+      },
+      "text": " Sous-titrage Société Radio-Canada",
+      "tokens": []
+    }
+  ]
+}

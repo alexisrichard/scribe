@@ -78,6 +78,11 @@ measured comparison and `Experiments/2026-08-20-engine-ab-french.md` for the raw
 - 16 kHz mono downsample lives inside the adapter (whisper.cpp reads nothing else). Originals are
   untouched and archived at full rate.
 - Word-level timestamps + per-word confidence from the token stream (D-15).
+- **Known subtitle-boilerplate lines are dropped** (Radio-Canada, Amara.org, "Merci d'avoir
+  regardé cette vidéo") — Whisper training artifacts it emits over silence, not speech. Matching
+  is whole-segment and repeat-tolerant; a real sentence containing the phrase is never touched.
+  Logged per drop, counted in `transcript.json.artifacts_dropped`. A narrow, documented exception
+  to D-05 — see D-21.
 - **Glossary not used on this path** — whisper's prompt needs cross-window context, which `-mc 0`
   disables. Stage 3 logs this rather than letting the file look active.
 - Measured ~14× realtime (M1 Pro): a one-hour meeting in ~4 minutes.

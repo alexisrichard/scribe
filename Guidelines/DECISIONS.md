@@ -374,6 +374,17 @@ fails). Nothing catches an omission.
   future jump-to-audio would be less precise. whisper.cpp's `-dtw` flag ran without error and left
   `t_dtw` at -1 — no measurable gain — so no config knob was shipped for it. **VERIFY** on a newer
   whisper.cpp before assuming this is permanent.
+- **A narrow exception to D-05's verbatim rule: four known Whisper subtitle-boilerplate lines
+  are dropped outright** ("Sous-titrage Société Radio-Canada", the Amara.org credits, "Merci
+  d'avoir regardé cette vidéo"). Whisper was trained on subtitled audio and these sat at the end
+  of thousands of clips where the sound fades, so silence makes the model reproduce them with
+  full confidence — 40 s of *digitally silent* audio yields the Radio-Canada credit twice
+  (reproduced on this machine, fixture in `tests/fixtures/whisper-silence-hallucination.json`).
+  They are provably not speech, so removing them makes the record more faithful, not less. Two
+  safeguards: matching is whole-segment (a real sentence that merely contains the phrase is
+  untouched — the filter discards lines, it never edits one), and every drop is logged with its
+  timestamp, with the count in `transcript.json`. VAD remains the real protection; this is the
+  backstop for when VAD passes low-level noise.
 - **Language detection (D-20) still runs on SpeechAnalyzer** whatever the transcribe engine is —
   it scores that engine's word confidences and whisper offers no equivalent probe. So macOS 26
   stays a hard requirement and `bootstrap.sh` provisions Apple's locale models on a whisper-only

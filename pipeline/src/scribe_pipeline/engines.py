@@ -6,6 +6,10 @@ shape, which is what `merge` and `render` consume:
     {engine, locale, audio_duration_s, elapsed_s,
      segments: [{start, end, text, words: [{text, start, end, confidence}]}]}
 
+Plus optional, engine-specific forensics that nothing downstream reads —
+currently `artifacts_dropped` on the whisper path. Required keys are the
+contract; optional ones must never carry meaning a consumer depends on.
+
 Timestamps must leave here in **original-audio time**. Nothing downstream
 compensates, and an engine that gets this wrong produces a transcript that
 reads perfectly and whose timestamps silently drift.
@@ -23,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import unicodedata
 from pathlib import Path
 
 from .config import Config
@@ -36,6 +41,28 @@ _SPECIAL_PREFIXES = ("[_", "<|")
 # transcribe. Keeping them would put "[BLANK_AUDIO]" in a meeting note.
 _NOISE_SEGMENTS = {"[blank_audio]", "[silence]", "(silence)",
                    "[music]", "[musique]", "(musique)", "[sous-titres]"}
+
+# Subtitle boilerplate Whisper learned from its training data — it was scraped
+# with subtitles, and these lines sat at the end of thousands of clips right
+# where the audio goes quiet. Given silence the model reproduces them with full
+# confidence: 40 s of *digitally silent* audio yields "Sous-titrage Société
+# Radio-Canada" twice (reproduced on this machine, 2026-08-21).
+#
+# VAD (D-11) normally stops the model ever seeing that silence, so this is a
+# backstop for the case where VAD passes low-level noise through. It is a
+# deliberate exception to D-05's verbatim rule: these lines are provably not
+# speech, so dropping them makes the record more faithful, not less. Every drop
+# is logged with its timestamp.
+# Written in the normalized form `_is_artifact_line` produces: accents folded,
+# lowercase, every non-alphanumeric run collapsed to one space. That is what
+# makes "Sous-titrage : Société Radio-Canada." and "Sous-titrage Société
+# Radio-Canada" the same string. Adding a phrase later is a one-line change.
+_ARTIFACT_LINES = (
+    "sous titrage societe radio canada",
+    "sous titres realises par la communaute d amara org",
+    "amara org",
+    "merci d avoir regarde cette video",
+)
 
 
 def transcribe_track(cfg: Config, audio: Path, *, language: str, locale: str,
@@ -139,10 +166,14 @@ def _from_whisper_json(raw: dict, *, engine: str, locale: str,
         # failure D-21 rejected SpeechAnalyzer for.
         raise ToolError(f"malformed whisper JSON: no 'transcription' key (got {sorted(raw)})")
 
-    segments = []
+    segments: list[dict] = []
+    dropped: list[tuple[float, str]] = []
     for item in raw["transcription"]:
         text = item.get("text", "").strip()
         if not text or text.lower() in _NOISE_SEGMENTS:
+            continue
+        if _is_artifact_line(text):
+            dropped.append((item.get("offsets", {}).get("from", 0) / 1000.0, text))
             continue
         try:
             start = item["offsets"]["from"] / 1000.0
@@ -153,13 +184,36 @@ def _from_whisper_json(raw: dict, *, engine: str, locale: str,
             raise ToolError(f"malformed whisper JSON: {e!r} in segment {text[:60]!r}") from e
         segments.append({"start": start, "end": end, "text": text, "words": words})
 
+    for at, text in dropped:
+        log.info("dropped Whisper subtitle boilerplate at %.1fs: %r", at, text[:80])
+
     return {
         "engine": engine,
         "locale": locale,
         "audio_duration_s": audio_duration_s,
         "elapsed_s": elapsed_s,
+        "artifacts_dropped": len(dropped),
         "segments": segments,
     }
+
+
+def _is_artifact_line(text: str) -> bool:
+    """True when a segment is nothing but known Whisper subtitle boilerplate.
+
+    Matching is whole-segment and repeat-tolerant: the model emits the phrase
+    back to back ("... Radio-Canada ... Radio-Canada"), so each known phrase is
+    removed and the segment is dropped only if nothing but punctuation is left.
+    A real sentence that merely *mentions* one of these is never touched — this
+    never edits a line, it only discards one entirely.
+    """
+    decomposed = unicodedata.normalize("NFD", text.casefold())
+    stripped = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    normalized = " ".join("".join(c if c.isalnum() else " " for c in stripped).split())
+    if not normalized:
+        return False
+    for phrase in _ARTIFACT_LINES:
+        normalized = normalized.replace(phrase, " ")
+    return not normalized.strip()
 
 
 def _words_from_tokens(tokens: list[dict]) -> list[dict]:

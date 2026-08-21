@@ -134,7 +134,10 @@ def test_output_matches_the_engine_independent_schema():
     raw = {"transcription": [whisper_segment(" bonjour", 0, [(" bonjour", 0, 500, 0.9)])]}
     result = engines._from_whisper_json(raw, engine="whisper.cpp/ggml-large-v3-turbo",
                                         locale="fr-FR", audio_duration_s=42.0, elapsed_s=3.5)
-    assert set(result) == {"engine", "locale", "audio_duration_s", "elapsed_s", "segments"}
+    required = {"engine", "locale", "audio_duration_s", "elapsed_s", "segments"}
+    optional = {"artifacts_dropped"}          # forensics; no consumer may depend on it
+    assert required <= set(result)
+    assert set(result) - required <= optional, "new key in the cross-engine contract"
     assert set(result["segments"][0]) == {"start", "end", "text", "words"}
     assert set(result["segments"][0]["words"][0]) == {"text", "start", "end", "confidence"}
 
@@ -151,6 +154,45 @@ def test_sentence_split_consumes_whisper_words():
                                          audio_duration_s=10, elapsed_s=1)["segments"][0]
     sentences = stages._split_sentences(segment)
     assert [s["text"] for s in sentences] == ["Bonjour Marie.", "Ça va"]
+
+
+def test_known_subtitle_boilerplate_is_dropped():
+    """Real captured output: 40 s of digital silence, whisper writes the
+    Radio-Canada credit twice. Fixture is genuine whisper output, not invented."""
+    raw = json.loads(
+        (Path(__file__).parent / "fixtures" / "whisper-silence-hallucination.json").read_text())
+    assert [t["text"].strip() for t in raw["transcription"]] == [
+        "Sous-titrage Société Radio-Canada"] * 2          # what the model actually wrote
+    result = engines._from_whisper_json(raw, engine="e", locale="fr-FR",
+                                        audio_duration_s=40.0, elapsed_s=1)
+    assert result["segments"] == []
+    assert result["artifacts_dropped"] == 2
+
+
+@pytest.mark.parametrize("text", [
+    "Sous-titrage Société Radio-Canada",
+    "Sous-titrage : Société Radio-Canada.",
+    "SOUS-TITRAGE SOCIÉTÉ RADIO-CANADA",
+    "Sous-titrage Société Radio-Canada Sous-titrage Société Radio-Canada",
+    "Sous-titres réalisés par la communauté d'Amara.org",
+    "Amara.org",
+    "Merci d'avoir regardé cette vidéo !",
+])
+def test_artifact_variants_are_recognised(text):
+    assert engines._is_artifact_line(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Merci beaucoup Gilles, bonne journée.",
+    "Merci d'avoir pris le temps, on se rappelle demain.",
+    "On a parlé du sous-titrage pour la vidéo corporate.",
+    "Radio-Canada a publié une étude là-dessus.",
+    # The one that matters: the filter drops whole segments, never edits a line.
+    "Merci d'avoir regardé cette vidéo, mais revenons au budget.",
+    "",
+])
+def test_real_speech_is_never_dropped(text):
+    assert not engines._is_artifact_line(text)
 
 
 # --- repetition tripwire ------------------------------------------------------
