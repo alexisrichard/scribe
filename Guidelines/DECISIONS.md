@@ -374,6 +374,10 @@ fails). Nothing catches an omission.
   future jump-to-audio would be less precise. whisper.cpp's `-dtw` flag ran without error and left
   `t_dtw` at -1 — no measurable gain — so no config knob was shipped for it. **VERIFY** on a newer
   whisper.cpp before assuming this is permanent.
+- **Language detection (D-20) still runs on SpeechAnalyzer** whatever the transcribe engine is —
+  it scores that engine's word confidences and whisper offers no equivalent probe. So macOS 26
+  stays a hard requirement and `bootstrap.sh` provisions Apple's locale models on a whisper-only
+  machine. A whisper-based probe is the real fix; not built.
 - **The glossary is not wired to whisper.** Its prompt mechanism needs context carried across
   windows, which is what `-mc 0` disables. The file stays (D-18: it documents org vocabulary), and
   stage 4 logs that it is inactive rather than letting it look load-bearing.

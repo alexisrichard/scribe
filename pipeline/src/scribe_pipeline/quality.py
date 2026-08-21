@@ -9,9 +9,13 @@ preferring an engine that fabricates over one that silently omits (D-21).
 
 Three rules, because one shape of loop does not cover the failure:
 
-* **flood** — any identical line repeated absurdly often. Catches the canonical
-  French Whisper hallucination "Sous-titrage Société Radio-Canada" and bare
-  "Merci." repeats, which are too short for a word-count rule to see.
+* **flood** — an identical line repeated absurdly often *and* occupying real
+  time. Catches the canonical French Whisper hallucination "Sous-titrage
+  Société Radio-Canada" and bare "Merci." repeats, which are too short for a
+  word-count rule to see. The span condition is not optional: whisper's French
+  segmentation is fine enough that discourse markers become standalone
+  identical segments — the calibration meeting has "Donc," 24 times — so count
+  alone puts a clean meeting one occurrence away from failed/.
 * **count** — a substantial line (≥5 words) repeated ≥8 times. Catches a loop
   that does not dominate the timeline.
 * **coverage** — repeated lines occupying more than a fifth of the meeting,
@@ -19,10 +23,22 @@ Three rules, because one shape of loop does not cover the failure:
 
 Thresholds come from measured runs, not taste:
 
-* clean turbo run: one 6-word line ×3, 1 s of timeline (0.03%) — must pass
-* clean SpeechAnalyzer run: no identical repeats at all — must pass
-* genuine backchannel: "oui oui oui tout à fait" ×3 in a 120 s job (7.5%) — must pass
-* looping large-v3 run: ×45, 1231 s (38%) — must fail
+Real speech, measured on the archive — all must pass:
+
+* turbo on the 54-min French call: "Donc," ×24 / 5.1 s, "voilà," ×18 / 5.5 s,
+  "voilà" ×15 / 12.3 s — the busiest real line occupies **12 s**
+* SpeechAnalyzer on the same call: "D'accord." ×3; on the 58-min English call,
+  sentence-granularity "Okay." ×26 / ~13 s — real speech does cross 25 repeats
+* genuine backchannel: "oui oui oui tout à fait" ×3 in a 120 s job (7.5%)
+
+Loops, all must fail:
+
+* large-v3 on the same French call: ×45, **1231 s** (38%)
+* "Sous-titrage Société Radio-Canada" ×200, 1600 s
+* "Merci." ×400, 120 s
+
+Span is what separates the classes — two orders of magnitude, with ≥10× margin
+on both sides of the 60 s line. Count alone does not separate them.
 """
 
 from __future__ import annotations
@@ -34,9 +50,10 @@ from collections import Counter
 MIN_WORDS = 5
 # A substantial line repeating this often is a loop at any duration.
 MAX_REPEATS = 8
-# Any line at all repeating this often is fabrication — real speech does not
-# produce 25 byte-identical transcript lines.
+# A flood is many repeats AND real time occupied. Real speech reaches 26
+# identical lines in an hour (measured); it does not spend a minute on them.
 FLOOD_REPEATS = 25
+FLOOD_SPAN_S = 60.0
 # Or: this share of the meeting's timeline occupied by repeated lines. Set well
 # above the measured false-positive case (7.5%) and well below the real one (38%).
 MAX_SPAN_FRACTION = 0.20
@@ -66,7 +83,12 @@ def find_repetition(segments: list[dict], audio_duration_s: float) -> dict | Non
         key=lambda item: item[1], default=(None, 0),
     )
 
-    if worst_count >= FLOOD_REPEATS:
+    worst_span = sum(
+        segment["end"] - segment["start"]
+        for segment in segments
+        if segment.get("text", "").strip() == worst_text
+    )
+    if worst_count >= FLOOD_REPEATS and worst_span >= FLOOD_SPAN_S:
         rule = "flood"
     elif substantial[1] >= MAX_REPEATS:
         rule = "count"
@@ -79,6 +101,7 @@ def find_repetition(segments: list[dict], audio_duration_s: float) -> dict | Non
     return {
         "rule": rule,
         "repeats": worst_count,
+        "worst_line_span_s": round(worst_span, 1),
         "text": worst_text[:200],
         "span_s": round(span, 1),
         "span_fraction": round(fraction, 4),

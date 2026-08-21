@@ -166,7 +166,6 @@ def test_repetition_detects_the_measured_large_v3_loop():
     finding = quality.find_repetition(segments, audio_duration_s=3237)
     assert finding is not None
     assert finding["repeats"] == 45
-    assert stages.StageError  # sanity: the caller raises this
     assert "looped" in quality.describe(finding)
 
 
@@ -186,6 +185,19 @@ def test_repetition_catches_short_line_floods():
     assert finding is not None and finding["rule"] == "flood"
     merci = quality.find_repetition(loop_segments("Merci.", 400, 0.3), audio_duration_s=1700)
     assert merci is not None and merci["rule"] == "flood"
+
+
+def test_flood_needs_span_not_just_count_real_french_discourse_markers():
+    """Measured on the real 54-minute French call under turbo: "Donc," appears
+    24 times as its own segment, occupying 5.1 s. Count alone put a clean
+    meeting ONE occurrence from failed/. Span is what separates real speech
+    (12 s at worst) from a loop (1231 s)."""
+    donc = loop_segments("Donc,", 30, 0.21)            # 30 repeats, 6.3 s total
+    assert quality.find_repetition(donc, audio_duration_s=3237) is None
+    # same count, real time occupied -> a loop
+    loop = loop_segments("Donc,", 30, 3.0)             # 90 s
+    finding = quality.find_repetition(loop, audio_duration_s=3237)
+    assert finding is not None and finding["rule"] == "flood"
 
 
 def test_repetition_allows_genuine_backchannel_in_a_short_job():
@@ -341,6 +353,41 @@ def test_whisper_command_pins_the_two_non_negotiables(cfg: Config, tmp_path: Pat
     # silently-inert option is worse than an absent one.
     assert "--prompt" not in whisper_cmd
     assert json.loads(out.read_text())["engine"] == "whisper.cpp/ggml-large-v3-turbo"
+
+
+def test_missing_transcription_key_fails_loudly(tmp_path: Path):
+    """A renamed key in a future whisper.cpp must not become an empty note that
+    archives cleanly — that is the silent omission D-21 rejected Apple for."""
+    with pytest.raises(ToolError, match="transcription"):
+        engines._from_whisper_json({"segments": []}, engine="e", locale="fr-FR",
+                                   audio_duration_s=10, elapsed_s=1)
+
+
+def test_apple_command_is_unchanged_by_the_engine_abstraction(cfg: Config, tmp_path: Path,
+                                                              monkeypatch):
+    """The alternative engine claims to be 'still tested'. Pin its argv, or a
+    refactor silently breaks the escape hatch nobody exercises daily."""
+    glossary = tmp_path / "glossary.txt"
+    glossary.write_text("Kraken\n")
+    apple = Config(**{**cfg.__dict__, "transcribe_engine": "apple", "glossary": glossary})
+    out = tmp_path / "transcript-single.json"
+    calls = []
+
+    def fake_run(cmd, timeout_s=None):
+        calls.append((cmd, timeout_s))
+        out.write_text(json.dumps({"engine": "apple-speechanalyzer", "locale": "fr-FR",
+                                   "audio_duration_s": 60.0, "elapsed_s": 1.0, "segments": []}))
+        return None
+
+    monkeypatch.setattr(engines, "run", fake_run)
+    engines.transcribe_track(apple, tmp_path / "a.wav", language="fr", locale="fr-FR",
+                             out=out, work_prefix=tmp_path / "w", duration_s=60)
+    cmd, timeout = calls[0]
+    assert cmd[0] == apple.tool_transcribe
+    assert cmd[cmd.index("--locale") + 1] == "fr-FR"      # pinned (D-10)
+    assert cmd[cmd.index("--glossary") + 1] == str(glossary)   # D-12, apple-only
+    assert timeout == 60 * 2 + 600
+    assert "--vad" not in cmd and "-mc" not in cmd       # whisper flags must not leak
 
 
 def test_whisper_downsample_survives_interruption(cfg: Config, tmp_path: Path, monkeypatch):

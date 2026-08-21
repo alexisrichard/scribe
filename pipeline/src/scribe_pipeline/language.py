@@ -76,6 +76,10 @@ def detect_language(cfg: Config, audio: Path) -> tuple[str, dict]:
         for language, locale in cfg.locales.items():
             out = Path(tmp) / f"probe-{language}.json"
             try:
+                # Always SpeechAnalyzer, whatever [transcribe].engine says
+                # (D-21): the scoring below is calibrated against its word
+                # confidences, and whisper exposes no comparable per-locale
+                # probe. bootstrap.sh provisions these models for both engines.
                 # Same download allowance the transcribe stage gets: a cold
                 # locale model may need fetching on first use.
                 run([

@@ -121,13 +121,17 @@ if [[ "$ENGINE" == "whisper" ]]; then
             "https://huggingface.co/ggml-org/whisper-vad/resolve/main/${WHISPER_VAD:t}"
         mv "$WHISPER_VAD.part" "$WHISPER_VAD"
     fi
-else
-    sw_vers -productVersion | grep -q '^2[6-9]\|^[3-9]' \
-        || { echo "macOS 26+ required for the apple engine (SpeechAnalyzer)"; exit 1; }
-    for locale in $LOCALES; do
-        "$BIN_DIR/scribe-transcribe" --prepare --locale "$locale"
-    done
 fi
+
+# SpeechAnalyzer locale models are provisioned for BOTH engines, not just the
+# apple one: measured language detection (D-20) probes with scribe-transcribe
+# whatever [transcribe].engine says, so a whisper-only machine still needs them
+# — and would otherwise fail detection on the first job on a fresh Mac.
+sw_vers -productVersion | grep -q '^2[6-9]\|^[3-9]' \
+    || { echo "macOS 26+ required (SpeechAnalyzer backs language detection for every engine)"; exit 1; }
+for locale in $LOCALES; do
+    "$BIN_DIR/scribe-transcribe" --prepare --locale "$locale"
+done
 
 step "diarization models"
 # models_dir comes from config ([diarize].models_dir) — single source of truth.

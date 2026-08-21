@@ -23,19 +23,6 @@ _ALPHABET = string.ascii_lowercase + string.digits
 
 # Stages in execution order. progress.json records completions so a resumed job
 # re-enters at the first incomplete stage instead of re-transcribing an hour of audio.
-STAGES = [
-    "validate",
-    "probe",
-    "transcribe",
-    "diarize",
-    "merge",
-    "enrich",
-    "render",
-    "publish",
-    "archive",
-]
-
-
 def new_job_id(started_at: datetime) -> str:
     from datetime import timezone
 

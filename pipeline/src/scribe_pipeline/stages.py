@@ -7,9 +7,11 @@ a resumed job re-enter cleanly at the first incomplete stage.
 
 Engine note: there is no VAD or downsample *stage*. Both are whisper's input
 requirements, not the pipeline's, so they live inside the whisper adapter in
-engines.py (D-21) — whisper.cpp does its own VAD and remaps timestamps back to
-original-audio time, so the VAD-timestamp-remapping bug class stays shut either
-way. Stage 3 is engine-independent: see engines.py and DECISIONS.md D-17/D-21.
+engines.py (D-21). That adapter — not whisper.cpp — is what keeps timestamps in
+original-audio time: whisper remaps its VAD *segment* offsets and leaves the
+*token* offsets in filtered time, so `engines._shift_into_segment` is the only
+thing standing between this pipeline and silently drifting word stamps. Stage 3
+is engine-independent: see engines.py and DECISIONS.md D-17/D-21.
 """
 
 from __future__ import annotations
@@ -156,9 +158,9 @@ def transcribe(cfg: Config, job: Job) -> dict:
         log.info("%s: transcribed %s with %s (%s)", job.id, role,
                  result.get("engine", cfg.engine_name), stats[role])
 
-    # SHOULD-FIX 6: report the engine that produced the bytes, not the one the
-    # config names now. A job interrupted under one engine and resumed under
-    # another keeps cached transcripts from the first.
+    # Report the engine that produced the bytes, not the one the config names
+    # now: a job interrupted under one engine and resumed under another keeps
+    # the first engine's cached transcripts.
     produced_by = sorted({
         read_json(job.work / f"transcript-{t['role']}.json").get("engine", cfg.engine_name)
         for t in meta["tracks"]
@@ -433,7 +435,10 @@ def render(cfg: Config, job: Job) -> dict:
     calendar = read_json(job.work / "calendar.json")["calendar"]
     transcribe_result = job.stage_result("transcribe") or {}
     locale = transcribe_result.get("locale", "")
-    engine = transcribe_result.get("engine", cfg.engine_name)
+    # A job whose transcribe stage completed under pre-D-21 code has no engine
+    # in its progress.json — exactly the resume window `check` exists for. Fall
+    # back to the transcripts themselves, never to what config says today.
+    engine = transcribe_result.get("engine") or _engine_from_transcripts(cfg, job, meta)
     # The transcribe stage may have re-pinned a default; the note must say what
     # was actually used, not what the capture side guessed.
     meta = {**meta, "language": transcribe_result.get("language", meta["language"])}
@@ -453,6 +458,17 @@ def render(cfg: Config, job: Job) -> dict:
     atomic_write_json(job.work / "transcript.json",
                       render_transcript_json(job, meta, merged, locale, engine))
     return {"note_name": note_name}
+
+
+def _engine_from_transcripts(cfg: Config, job: Job, meta: dict) -> str:
+    """Provenance of last resort: what the per-track transcripts say made them."""
+    engines_used = set()
+    for track in meta["tracks"]:
+        path = job.work / f"transcript-{track['role']}.json"
+        if path.exists():
+            engines_used.add(read_json(path).get("engine", ""))
+    return " + ".join(sorted(e for e in engines_used if e)) or cfg.engine_name
+
 
 
 # --- 7. publish --------------------------------------------------------------

@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 from .config import Config
-from .util import ToolError, atomic_write_json, ffprobe_duration_s, read_json, run
+from .util import ToolError, atomic_write_json, read_json, run
 
 log = logging.getLogger("scribe")
 
@@ -132,8 +132,15 @@ def _whisper(cfg: Config, audio: Path, *, language: str, locale: str, out: Path,
 
 def _from_whisper_json(raw: dict, *, engine: str, locale: str,
                        audio_duration_s: float, elapsed_s: float) -> dict:
+    if "transcription" not in raw:
+        # Not defensive noise: a whisper.cpp upgrade renaming this key would
+        # otherwise yield zero segments, publish an empty note, archive it, and
+        # lose a meeting with no error anywhere — the exact silent-omission
+        # failure D-21 rejected SpeechAnalyzer for.
+        raise ToolError(f"malformed whisper JSON: no 'transcription' key (got {sorted(raw)})")
+
     segments = []
-    for item in raw.get("transcription", []):
+    for item in raw["transcription"]:
         text = item.get("text", "").strip()
         if not text or text.lower() in _NOISE_SEGMENTS:
             continue
@@ -223,9 +230,12 @@ def _shift_into_segment(words: list[dict], seg_start: float, seg_end: float) -> 
     if not words:
         return words
     shift = seg_start - words[0]["start"]
-    previous_end = seg_start
+    # Starts are forced non-decreasing so merge()'s sort is stable; ends are
+    # deliberately NOT pushed past the next start — whisper's stamps do overlap
+    # slightly and squeezing them would misreport word durations.
+    previous_start = seg_start
     for word in words:
-        word["start"] = min(max(word["start"] + shift, previous_end), seg_end)
+        word["start"] = min(max(word["start"] + shift, previous_start), seg_end)
         word["end"] = min(max(word["end"] + shift, word["start"]), seg_end)
-        previous_end = word["start"]
+        previous_start = word["start"]
     return words

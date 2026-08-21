@@ -82,6 +82,13 @@ measured comparison and `Experiments/2026-08-20-engine-ab-french.md` for the raw
   disables. Stage 3 logs this rather than letting the file look active.
 - Measured ~14× realtime (M1 Pro): a one-hour meeting in ~4 minutes.
 
+**Language detection is SpeechAnalyzer-only, whichever engine transcribes.** The measured
+detection in D-20 probes each configured locale with `scribe-transcribe` and scores word
+confidences; whisper exposes no comparable per-locale probe. `bootstrap.sh` therefore provisions
+the SpeechAnalyzer locale models for both engines, and macOS 26 remains a hard requirement even
+on a whisper-only machine. Detection fails *open* to the configured default, so a missing model
+degrades quality silently — which is why bootstrap fetches them unconditionally.
+
 **Alternative — `apple` (D-17):** `scribe-transcribe --audio <track> --locale <pinned>
 --glossary <file> --output <json>`, wrapping `SpeechAnalyzer`. Locale pinned, glossary via
 `contextualStrings` (measured ineffective on real audio, D-18), ~133× realtime. Retained and

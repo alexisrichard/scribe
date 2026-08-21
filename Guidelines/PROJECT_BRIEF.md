@@ -30,7 +30,9 @@ A new Mac is possible with the job. Everything must be reproducible from a boots
 
 **90% French, 10% English. No code-switching within a single meeting.** This is why the Whisper
 language is pinned per job rather than auto-detected, and why the accuracy/speed trade favours
-full `large-v3` over `large-v3-turbo`.
+full `large-v3` over `large-v3-turbo`. **Superseded by D-21:** measured on a real French
+meeting, `large-v3` looped over 38% of the timeline while `large-v3-turbo` stayed clean and read
+the domain vocabulary better. Turbo is what runs.
 
 ## The four components
 
