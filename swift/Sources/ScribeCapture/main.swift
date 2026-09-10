@@ -38,6 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.menuBar = menuBar
         controller.start()
         registerPanicHotKey()
+        // "Be in the menu bar whenever the Mac is on" — a meeting can start at any
+        // time, and a capture daemon that isn't running captures nothing. One-shot:
+        // a later opt-out from the menu or System Settings is never undone.
+        LoginItem.registerOnFirstRun(stateDir: config.stateDir)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -38,3 +38,13 @@ Then run the "Remaining manual steps" it prints (calendar permission).
   installs the runtime under `~/.local/share/scribe` and copies binaries to `~/.local/bin`.
 
 Phase 2 (capture daemon) will add: microphone, audio-capture. Record what actually appears.
+
+## Autostart
+
+`ScribeCapture.app` registers itself as a login item on the first run of the copy in
+`/Applications`, so the menu bar indicator is present from every boot — a meeting can start at
+any time. Toggle it from the menu ("Start at login") or in System Settings → General → Login
+Items & Extensions; an opt-out there is never undone on the next launch.
+
+Deliberately **not** a LaunchAgent, unlike the pipeline worker: launchd as the responsible
+process is the silent-TCC trap in `Specs/01`. See D-22.

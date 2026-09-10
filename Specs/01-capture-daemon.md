@@ -276,6 +276,46 @@ These are the second weekend of work. Budget for them.
 
 ---
 
+## Lifecycle — starting at login
+
+Per D-22, the app registers itself as a login item via `SMAppService.mainApp` on the first run
+of a copy installed in `/Applications`. **Not a LaunchAgent**: a plist that exec's
+`Contents/MacOS/ScribeCapture` makes launchd the responsible process, which is the silent-tap
+failure documented above under "TCC is per responsible process". `SMAppService` launches the
+bundle the way Finder does, so the app remains its own responsible process.
+
+Registration is one-shot, gated on `~/.local/state/scribe/login-item.registered`, so an opt-out
+from the menu or System Settings is never quietly undone on the next launch. State is shown and
+toggled by the "Start at login" menu item, which re-reads `SMAppService.status` every time the
+menu opens — the user can change it in System Settings, and a stale checkmark would be a lie.
+
+Verification that this is really registered, without a reboot — **one command, because it is
+the only one that proves anything**:
+
+```
+sfltool dumpbtm | grep -A6 ScribeCapture   # Type: app, Disposition: [enabled, allowed, …]
+```
+
+Two checks that look like evidence and are not — both were tried first, and both are worthless
+here (measured 2026-09-10):
+
+- `launchctl print gui/$(id -u) | grep application.com.alexisrichard.scribe` — LaunchServices
+  registers **every** running GUI app under `application.<bundle-id>.<hash>`. Twelve apps
+  matched that shape on this machine. It proves scribe is *running*, not that it will start at
+  login.
+- `lsappinfo info -only responsibleid $(pgrep -x ScribeCapture)` returning NULL — Obsidian,
+  Chrome and Dropbox all return NULL too. Every normally-launched GUI app does. Worse, the
+  instance it measures was launched by Finder, not by the login-item path, so it says nothing
+  about the case that matters.
+
+**VERIFY — the reboot itself.** That the app comes back after a real restart *and still captures
+non-silent system audio* has not been confirmed; only the registration has, and the two checks
+above cannot close that gap. `SMAppService` services are not kickstartable
+(`launchctl kickstart` → `102: Operation not supported on socket`), so the login path cannot be
+simulated. Confirm on the next restart and record the result here, including a negative one.
+
+---
+
 ## User interface
 
 Deliberately minimal. Three requirements:
@@ -287,6 +327,9 @@ Deliberately minimal. Three requirements:
    in-progress files without producing a job.
 3. **Manual start/stop**, for meetings the trigger misses and for in-person conversations at the
    desk.
+
+Plus one setting, not a feature: a **"Start at login" toggle** (D-22). It earns its place in
+the menu because an autostart the user cannot see or switch off is a consent problem.
 
 Nothing else. No preferences window in v1 — config is a TOML file.
 

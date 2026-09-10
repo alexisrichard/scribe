@@ -123,6 +123,19 @@ ln -sf "${ORT_DYLIB[1]}" "$SHERPA_LIB/"
 step "capture daemon (ScribeCapture.app)"
 "$REPO/scripts/build-app.sh" --install >/dev/null
 echo "    /Applications/ScribeCapture.app (launch it once to grant permissions)"
+# First launch of an installed copy registers the login item (SMAppService), so the
+# menu bar indicator is there from every boot onward. Deliberately not a LaunchAgent:
+# launchd as the responsible process is the silent-TCC trap documented in Specs/01.
+if pgrep -x ScribeCapture >/dev/null; then
+    # Deliberately not killed: a running instance may be mid-recording.
+    echo "    still running the previous build — quit it from its menu and relaunch"
+else
+    # `|| echo`: under set -e a refusal from `open` (Gatekeeper, quarantine) would
+    # abort bootstrap here and silently skip the launchd agent step below.
+    open -a "/Applications/ScribeCapture.app" \
+        || echo "    could not launch it — open /Applications/ScribeCapture.app by hand"
+    echo "    launched; registers itself to start at login (menu: Start at login)"
+fi
 
 step "launchd agent"
 sed -e "s|__SCRIBE_BIN__|$BIN_DIR/scribe|g" \
