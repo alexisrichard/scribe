@@ -43,14 +43,14 @@ final class CaptureSink: @unchecked Sendable {
     init(micFile: AVAudioFile, sysFile: AVAudioFile?,
          micFormat: AVAudioFormat, sysFormat: AVAudioFormat?,
          tapBufferIndex: Int?) {
+        precondition((sysFile == nil) == (tapBufferIndex == nil),
+                     "a sink has either both a tap buffer and a sys file, or neither")
         self.tapBufferIndex = tapBufferIndex
         self.micFile = micFile
         self.sysFile = sysFile
         self.micFormat = micFormat
         self.sysFormat = sysFormat
     }
-
-    var isMicOnly: Bool { sysFile == nil }
 }
 
 enum CaptureError: LocalizedError {
@@ -61,6 +61,7 @@ enum CaptureError: LocalizedError {
     case start(OSStatus)
     case fileCreate(String)
     case unexpectedStreamLayout([Int])
+    case blocklisted(String)
 
     var errorDescription: String? {
         switch self {
@@ -71,6 +72,7 @@ enum CaptureError: LocalizedError {
         case .start(let s): return "AudioDeviceStart failed (\(s)) — is microphone access permitted?"
         case .fileCreate(let m): return "cannot create output file: \(m)"
         case .unexpectedStreamLayout(let l): return "unexpected aggregate input layout \(l) — refusing to record rather than mis-route tracks"
+        case .blocklisted(let b): return "\(b) is in [capture].blocklist — refusing to record it"
         }
     }
 }
@@ -100,9 +102,14 @@ final class CaptureEngine {
     private var sampleRate: Double = 48_000
 
     /// Starts capture into `directory`, producing mic.wav and sys.wav.
+    ///
+    /// `families` is the whole alias table, not just this target's aliases: the
+    /// blocklist has to be matched with aliases too, or blocklisting
+    /// `com.apple.Safari` would fail to exclude `com.apple.WebKit.*`.
     func start(target: AudioProcess, directory: URL, blocklist: [String] = [],
-               aliases: [String] = []) throws {
+               families: [String: [String]] = [:]) throws {
         precondition(!isRunning)
+        let aliases = families[target.appBundleID] ?? []
 
         guard let inputDevice = CoreAudioHelpers.defaultInputDevice(),
               let inputUID = CoreAudioHelpers.deviceUID(inputDevice) else {
@@ -116,16 +123,31 @@ final class CaptureEngine {
         //    tap. Still scoped to that one app: unrelated system audio (Spotify,
         //    notifications) never reaches sys.wav, which is what a BlackHole
         //    setup gets wrong.
+        let blocked: (AudioObjectID) -> Bool = { object in
+            guard let own = CoreAudioHelpers.string(object, kAudioProcessPropertyBundleID)
+            else { return false }
+            return blocklist.contains {
+                CoreAudioHelpers.bundleID(own, belongsTo: $0, aliases: families[$0] ?? [])
+            }
+        }
         var targets = CoreAudioHelpers.processObjects(inFamily: target.appBundleID,
                                                       aliases: aliases)
-            .filter { object in
-                // The blocklist wins here as well as on the trigger, or a
-                // process the user explicitly excluded would still be recorded.
-                guard let own = CoreAudioHelpers.string(object, kAudioProcessPropertyBundleID)
-                else { return true }
-                return !blocklist.contains { CoreAudioHelpers.bundleID(own, belongsTo: $0) }
+            .filter { !blocked($0) }
+        // The caller's own target is added only when it survives the blocklist.
+        // Appending it unconditionally made the filter above decorative: the one
+        // process the user explicitly forbade was put straight back, so a
+        // blocklisted app was still tapped, recorded, archived and published.
+        if !targets.contains(target.objectID) {
+            guard !blocked(target.objectID) else {
+                Log.warn("refusing to tap \(target.appBundleID) — it is in [capture].blocklist")
+                throw CaptureError.blocklisted(target.appBundleID)
             }
-        if !targets.contains(target.objectID) { targets.append(target.objectID) }
+            targets.append(target.objectID)
+        }
+        guard !targets.isEmpty else {
+            Log.warn("every process of \(target.appBundleID) is blocklisted — refusing")
+            throw CaptureError.blocklisted(target.appBundleID)
+        }
         Log.info("tapping \(targets.count) process object(s) of \(target.appBundleID)")
         let description = CATapDescription(stereoMixdownOfProcesses: targets)
         description.name = "scribe capture (\(target.appBundleID))"
@@ -250,8 +272,14 @@ final class CaptureEngine {
         // Verify the device's real input layout rather than assuming mono, for
         // the same reason start() does: a stereo USB interface would otherwise
         // have its channel count mis-declared in the WAV header.
+        // Refuse an unexpected shape rather than blindly recording stream 0, for
+        // the same reason start() does. If the default input is itself an
+        // aggregate (a "BlackHole + built-in mic" device is a normal thing to
+        // own), layout is e.g. [2, 1]: stream 0 is BlackHole and the microphone
+        // is on stream 1. Recording stream 0 yields a full-length, perfectly
+        // valid file of digital silence, discovered only after the meeting.
         let layout = CoreAudioHelpers.inputBufferLayout(inputDevice)
-        guard let micChannels = layout.first, micChannels >= 1 else {
+        guard layout.count == 1, let micChannels = layout.first, micChannels >= 1 else {
             throw CaptureError.unexpectedStreamLayout(layout)
         }
         Log.info("mic-only input layout: \(layout) (recording buffer 0, \(micChannels) ch)")
@@ -343,7 +371,6 @@ final class CaptureEngine {
         /// Only meaningful when a tap was recorded; always false for mic-only,
         /// so an in-person meeting cannot trip the "no meeting audio" alarm.
         let sysSilent: Bool
-        let isMicOnly: Bool
         let writeError: String?
     }
 
@@ -382,7 +409,6 @@ final class CaptureEngine {
             // was never actually permitted (spike: TCC fails silently).
             micSilent: sink.micPeak == 0,
             sysSilent: !wasMicOnly && sink.sysPeak == 0,
-            isMicOnly: wasMicOnly,
             writeError: sink.writeError
         )
         self.sink = nil
@@ -442,9 +468,14 @@ nonisolated func makeCaptureBlock(_ sink: CaptureSink) -> AudioDeviceIOBlock {
         // second file to write — so the layout assertion below does not apply.
         guard let tapBufferIndex = sink.tapBufferIndex,
               let sysFile = sink.sysFile, let sysFormat = sink.sysFormat else {
-            guard bufferList.count >= 1 else {
+            // Mic-only was started against a verified single-stream device, so
+            // any other count means the device reshaped under us. Record it the
+            // same way the dual branch does — the watchdog acts on writeError
+            // within 5 s — rather than silently recording a different stream.
+            guard bufferList.count == 1 else {
                 if sink.writeError == nil {
-                    sink.writeError = "input device delivered no buffers"
+                    sink.writeError = "input stream layout changed mid-recording "
+                                    + "(\(bufferList.count) buffers)"
                 }
                 return
             }

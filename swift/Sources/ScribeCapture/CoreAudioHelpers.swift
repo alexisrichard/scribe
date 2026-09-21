@@ -116,6 +116,14 @@ enum Log {
         return f
     }()
 
+    /// Blocks until every queued line has actually hit the file.
+    ///
+    /// `write` is async, so anything logged immediately before `exit()` dies
+    /// with the process — which silently lost the self-test's verdict lines,
+    /// the one place this project looks for capture evidence. Call before any
+    /// deliberate exit.
+    static func flush() { queue.sync { } }
+
     static func info(_ message: String) { write("INFO", message) }
     static func warn(_ message: String) { write("WARN", message) }
     static func error(_ message: String) { write("ERROR", message) }

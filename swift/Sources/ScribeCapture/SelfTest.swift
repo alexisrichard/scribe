@@ -17,6 +17,7 @@ enum SelfTest {
             config = try Config.load()
         } catch {
             print("self-test: \(error.localizedDescription)")
+            Log.flush()
             exit(1)
         }
         Log.fileURL = config.log
@@ -26,6 +27,7 @@ enum SelfTest {
            let json = try? JSONSerialization.jsonObject(with: state) as? [String: Any],
            json["recording"] as? Bool == true {
             print("self-test: a recording is in progress — refusing to open a second capture")
+            Log.flush()
             exit(6)
         }
 
@@ -41,6 +43,7 @@ enum SelfTest {
         }
         guard let first = family.first else {
             print("self-test: no audio processes for \(bundleID) — is it running and playing?")
+            Log.flush()
             exit(2)
         }
 
@@ -56,15 +59,17 @@ enum SelfTest {
         do {
             try engine.start(target: target, directory: directory,
                              blocklist: config.blocklist,
-                             aliases: config.families[bundleID] ?? [])
+                             families: config.families)
         } catch {
             print("self-test: capture failed to start — \(error.localizedDescription)")
+            Log.flush()
             exit(3)
         }
         print("self-test: capturing \(Int(seconds))s…")
         Thread.sleep(forTimeInterval: seconds)
         guard let result = engine.stop() else {
             print("self-test: no result")
+            Log.flush()
             exit(4)
         }
 
@@ -79,6 +84,7 @@ enum SelfTest {
         } else {
             try? FileManager.default.removeItem(at: directory)
         }
+        Log.flush()
         exit(result.micSilent || result.sysSilent ? 5 : 0)
     }
 
@@ -96,6 +102,7 @@ enum SelfTest {
             config = try Config.load()
         } catch {
             print("self-test: \(error.localizedDescription)")
+            Log.flush()
             exit(1)
         }
         Log.fileURL = config.log
@@ -104,6 +111,7 @@ enum SelfTest {
            let json = try? JSONSerialization.jsonObject(with: state) as? [String: Any],
            json["recording"] as? Bool == true {
             print("self-test: a recording is in progress — refusing to open a second capture")
+            Log.flush()
             exit(6)
         }
 
@@ -116,12 +124,14 @@ enum SelfTest {
             try engine.startMicOnly(directory: directory)
         } catch {
             print("self-test: mic-only capture failed to start — \(error.localizedDescription)")
+            Log.flush()
             exit(3)
         }
         print("self-test: in-person (mic only), capturing \(Int(seconds))s…")
         Thread.sleep(forTimeInterval: seconds)
         guard let result = engine.stop() else {
             print("self-test: no result")
+            Log.flush()
             exit(4)
         }
 
@@ -140,6 +150,7 @@ enum SelfTest {
         if roles != ["single"] {
             Log.error("self-test in-person: expected roles [\"single\"], got \(roles)")
             print("  ✗ expected exactly one track with role \"single\", got \(roles)")
+            Log.flush()
             exit(7)
         }
         // Say "carries audio", not a number: the real peak is already in the
@@ -155,6 +166,7 @@ enum SelfTest {
         } else {
             try? FileManager.default.removeItem(at: directory)
         }
+        Log.flush()
         exit(result.micSilent ? 5 : 0)
     }
 }

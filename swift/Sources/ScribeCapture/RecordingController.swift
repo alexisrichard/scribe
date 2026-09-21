@@ -31,6 +31,9 @@ final class RecordingController {
     private var stalledSince: Date?
     private var sysQuietSince: Date?
     private var warnedTapLost = false
+    /// Why this capture is mic-only when the user did not ask for in-person.
+    /// Persisted into meta.notes so the job records it, not just a notification.
+    private var startupNote: String?
     private var instanceLock: Int32 = -1
 
     static let ownerMarker = ".scribe-capture-owner"
@@ -79,12 +82,17 @@ final class RecordingController {
                 return
             }
         }
-        let names = config.quick.compactMap { appName(for: $0) }.first
+        // appName() falls back to the bundle id, so compactMap here never
+        // filtered and the notification read "com.microsoft.teams2 isn't
+        // playing audio yet". Name an app only if one is actually running.
+        let running = config.quick.first { bundleID in
+            !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+        }
+        let name = running.flatMap { appName(for: $0) } ?? "The call"
         Log.info("quick-list app has no audio process yet — recording the room instead")
-        beginCapture(target: nil,
-                     startupNote: "\(names ?? "The call") isn't playing audio yet — "
-                                + "recording the room. Stop and restart once the call is up "
-                                + "if you want its audio on a separate track.")
+        let note = "\(name) isn't playing audio yet — recording the room. Stop and "
+                 + "restart once the call is up if you want its audio on a separate track."
+        beginCapture(target: nil, startupNote: note)
     }
 
     /// "In person meeting": microphone only. No tap, no aggregate device, and
@@ -101,6 +109,7 @@ final class RecordingController {
     /// `target == nil` means mic-only (in-person).
     func beginCapture(target: AudioProcess?, startupNote: String? = nil) {
         guard !engine.isRunning else { return }
+        self.startupNote = startupNote
         let startedAt = Date()
         do {
             let (staging, jobID) = try JobWriter.makeStagingDirectory(config: config,
@@ -113,7 +122,7 @@ final class RecordingController {
             if let target {
                 try engine.start(target: target, directory: staging,
                                  blocklist: config.blocklist,
-                                 aliases: config.families[target.appBundleID] ?? [])
+                                 families: config.families)
             } else {
                 try engine.startMicOnly(directory: staging)
             }
@@ -137,6 +146,15 @@ final class RecordingController {
     /// apps render in helper processes — `com.google.Chrome` itself usually has
     /// no audio process at all.
     private func resolveProcess(forFamily bundleID: String) -> AudioProcess? {
+        // The blocklist wins here, not only in the engine. Skipping it meant a
+        // blocklisted app could still be tapped via "Teams meeting", because
+        // the engine re-adds the caller's target after filtering.
+        if config.blocklist.contains(where: {
+            CoreAudioHelpers.bundleID(bundleID, belongsTo: $0,
+                                      aliases: config.families[$0] ?? []) }) {
+            Log.info("\(bundleID) is blocklisted — refusing to tap it")
+            return nil
+        }
         let family = CoreAudioHelpers.processObjects(
             inFamily: bundleID, aliases: config.families[bundleID] ?? [])
         guard let objectID = family.first else { return nil }
@@ -180,6 +198,10 @@ final class RecordingController {
         // in-person meeting has no tap, so warning that "the other side was
         // silent" would be both wrong and alarming on every desk conversation.
         var notes: [String] = []
+        // A "Teams meeting" that fell back to mic-only otherwise produces a
+        // meta.json identical in shape to a deliberate in-person job. Record
+        // why, or the job keeps no trace that a tap was meant to happen.
+        if let startupNote { notes.append(startupNote) }
         if result.sysSilent {
             notes.append("sys track is digitally silent — system audio recording permission?")
             notify("scribe: no meeting audio captured",
@@ -222,6 +244,7 @@ final class RecordingController {
         staging = nil
         jobID = nil
         target = nil
+        startupNote = nil
     }
 
     private func appName(for bundleID: String?) -> String? {
@@ -251,7 +274,17 @@ final class RecordingController {
                 && FileManager.default.fileExists(atPath: single.path)
             let mic = isMicOnly ? single : dualMic
             guard FileManager.default.fileExists(atPath: mic.path) else {
-                JobWriter.discard(staging: entry)
+                // Never delete a folder that still holds audio. Hard invariant
+                // #1 is about not losing source audio, and this branch used to
+                // discard a sys.wav-only staging folder outright.
+                let leftovers = (try? FileManager.default.contentsOfDirectory(
+                    atPath: entry.path))?.filter { $0.hasSuffix(".wav") } ?? []
+                if leftovers.isEmpty {
+                    JobWriter.discard(staging: entry)
+                } else {
+                    Log.warn("\(entry.lastPathComponent) has no primary track but holds "
+                           + "\(leftovers) — leaving it in .tmp/ for a human")
+                }
                 continue
             }
             // Still being written? Not ours to recover yet.
@@ -274,19 +307,26 @@ final class RecordingController {
             // Read the real rate and channel count off the file rather than
             // asserting them — the recovered job's meta must describe what is
             // actually on disk.
+            let sysURL = entry.appendingPathComponent(CaptureEngine.sysFilename)
             let recovered = try? AVAudioFile(forReading: mic)
             let recoveredRate = recovered?.fileFormat.sampleRate ?? 48_000
             let recoveredChannels = Int(recovered?.fileFormat.channelCount ?? 1)
             let tracks: [CaptureEngine.Track] = isMicOnly
                 ? [CaptureEngine.Track(url: single, role: "single", channels: recoveredChannels)]
                 : [CaptureEngine.Track(url: dualMic, role: "mic", channels: recoveredChannels),
-                   CaptureEngine.Track(url: entry.appendingPathComponent(CaptureEngine.sysFilename),
-                                       role: "sys", channels: 2)]
+                   // Read the tap's real channel count too. Hardcoding 2 here is
+                   // the same lie this change removed from JobWriter: a live job
+                   // reports the measured count, so a recovered one must not
+                   // describe the same capture differently.
+                   CaptureEngine.Track(
+                       url: sysURL, role: "sys",
+                       channels: Int((try? AVAudioFile(forReading: sysURL))?
+                           .fileFormat.channelCount ?? 2))]
             let result = CaptureEngine.Result(
                 tracks: tracks,
                 startedAt: started, endedAt: modified, duration: duration,
                 sampleRate: recoveredRate, micSilent: false, sysSilent: false,
-                isMicOnly: isMicOnly, writeError: nil)
+                writeError: nil)
             do {
                 try JobWriter.finalize(config: config, staging: entry, jobID: jobID,
                                        result: result, bundleID: nil, triggerApp: nil,

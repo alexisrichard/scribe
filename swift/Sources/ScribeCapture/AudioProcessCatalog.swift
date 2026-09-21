@@ -42,6 +42,9 @@ enum AudioProcessCatalog {
     /// missing entry is a dead end whereas a spurious one costs a glance.
     static func audioApps(config: Config) -> [AudioApp] {
         var byFamily: [String: AudioApp] = [:]
+        // Snapshot once: NSWorkspace.runningApplications rebuilds the whole
+        // array on every access, and this loop runs while a menu is opening.
+        let running = NSWorkspace.shared.runningApplications
 
         for objectID in CoreAudioHelpers.processObjects() {
             guard let own = CoreAudioHelpers.string(objectID, kAudioProcessPropertyBundleID)
@@ -53,7 +56,8 @@ enum AudioProcessCatalog {
             var pid: pid_t = 0
             _ = CoreAudioHelpers.data(objectID, kAudioProcessPropertyPID, &pid)
 
-            let (family, name) = resolveApp(for: own, pid: pid, config: config)
+            let (family, name) = resolveApp(for: own, pid: pid,
+                                            running: running, config: config)
             // First process object of a family wins; the rest are its helpers.
             if byFamily[family] == nil {
                 byFamily[family] = AudioApp(
@@ -77,9 +81,10 @@ enum AudioProcessCatalog {
     /// falls through to showing the raw bundle id. The longest matching running
     /// app wins, so `com.microsoft.teams2` is preferred over any shorter prefix.
     private static func resolveApp(for bundleID: String, pid: pid_t,
+                                   running: [NSRunningApplication],
                                    config: Config) -> (family: String, name: String) {
         var best: NSRunningApplication?
-        for app in NSWorkspace.shared.runningApplications {
+        for app in running {
             guard let candidate = app.bundleIdentifier else { continue }
             guard CoreAudioHelpers.bundleID(bundleID, belongsTo: candidate,
                                             aliases: config.families[candidate] ?? [])

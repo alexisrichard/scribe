@@ -6,6 +6,7 @@ never truncate the archived mix.
 
 import json
 import shutil
+import subprocess
 import wave
 from datetime import datetime, timezone
 from pathlib import Path
@@ -69,6 +70,13 @@ class TestUnequalTracks:
         assert mix.exists(), "single-track job produced no mix.opus"
         duration = ffprobe_duration_s(cfg.tool_ffprobe, mix)
         assert duration >= 3.8, f"mono mix truncated to {duration}s"
+        # Assert what the test's name claims. Without this, dropping `-ac 1`
+        # from the else branch would not fail anything.
+        channels = subprocess.run(
+            [cfg.tool_ffprobe, "-v", "error", "-select_streams", "a:0",
+             "-show_entries", "stream=channels", "-of", "csv=p=0", str(mix)],
+            capture_output=True, text=True, check=True).stdout.strip()
+        assert channels == "1", f"single-track mix should be mono, got {channels} channels"
 
     def test_duration_verification_fails_closed(self, cfg, tmp_path):
         job = make_job(cfg)

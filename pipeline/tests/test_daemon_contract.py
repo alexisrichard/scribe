@@ -133,6 +133,22 @@ class TestInPersonJobReachesDiarization:
         assert match, "singleFilename constant not found in CaptureEngine.swift"
         assert match.group(1) == "audio.wav"
 
+    def test_the_mic_only_paths_actually_use_singleFilename(self):
+        """Asserting the constant's VALUE is not enough: switching the two use
+        sites to `dualMicFilename` while leaving the constant alone would emit
+        `{"file": "mic.wav", "role": "single"}` and pass every other guard here.
+        `startMicOnly` writes the file; `stop()` names it in the track list."""
+        source = ENGINE_SOURCE.read_text()
+        start = source.index("func startMicOnly(")
+        end = source.index("private func fileSettings(")
+        assert "CaptureEngine.singleFilename" in source[start:end], (
+            "startMicOnly no longer writes singleFilename — it would record an "
+            "in-person meeting into mic.wav")
+        stop = source[source.index("func stop() -> Result?"):]
+        stop = stop[:stop.index("private func micOnlyCleanup")]
+        assert "CaptureEngine.singleFilename" in stop, (
+            "stop() no longer reports singleFilename for the mic-only branch")
+
 
 class TestDaemonSourceMatchesSchema:
     """Catch drift at its source: the literals in the Swift file must be values

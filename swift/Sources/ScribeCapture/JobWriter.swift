@@ -56,6 +56,23 @@ enum JobWriter {
             tracks.append(entry)
         }
 
+        // ENFORCE the role contract, do not merely document it. The existence
+        // filter above can degrade a dual capture to a single "mic" track (a
+        // crash between creating mic.wav and sys.wav leaves exactly that), and
+        // `stages.diarize` gates on `roles == ["single"]` exactly. A lone "mic"
+        // track skips diarization AND takes ROLE_LABELS["mic"] == "Me", so every
+        // voice in the room is published as Alexis — worse than unlabelled.
+        if tracks.count == 1, tracks[0]["role"] as? String == "mic" {
+            let from = staging.appendingPathComponent(CaptureEngine.dualMicFilename)
+            let to = staging.appendingPathComponent(CaptureEngine.singleFilename)
+            try FileManager.default.moveItem(at: from, to: to)
+            tracks[0]["file"] = CaptureEngine.singleFilename
+            tracks[0]["role"] = "single"
+            tracks[0]["sha256"] = sha256(to) as Any
+            Log.warn("only the mic track survived — relabelling as role \"single\" "
+                   + "so the pipeline diarizes it instead of attributing the room to Me")
+        }
+
         var meta: [String: Any] = [
             "schema_version": schemaVersion,
             "job_id": jobID,
