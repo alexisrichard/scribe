@@ -268,15 +268,24 @@ def diarize(cfg: Config, job: Job) -> dict:
     roles = [t["role"] for t in meta["tracks"]]
     if roles != ["single"]:
         return {"skipped": "dual-track roles are ground truth"}
+    # A re-run must never leave an older run's labels for merge to apply.
+    (job.work / "diarization.json").unlink(missing_ok=True)
     if not cfg.diarize_enabled:
         return {"skipped": "disabled in config"}
 
     from .diarize import run_diarization
 
-    audio = job.path / meta["tracks"][0]["file"]
+    track = meta["tracks"][0]
+    audio = job.path / track["file"]
     num_speakers = int(meta.get("num_speakers") or cfg.diarize_num_speakers)
     try:
-        turns = run_diarization(cfg, audio, num_speakers)
+        # Embed exactly the sentences merge will emit, so every turn maps 1:1
+        # onto a transcript line (D-21).
+        transcript = read_json(job.work / f"transcript-{track['role']}.json")
+        spans = [(s["start"], s["end"])
+                 for segment in transcript["segments"]
+                 for s in _split_sentences(segment)]
+        turns = run_diarization(cfg, audio, spans, num_speakers)
     except Exception as e:  # noqa: BLE001 — quality enhancer, never fails the job
         log.warning("%s: diarization failed (%s); transcript stays unlabelled", job.id, e)
         return {"skipped": f"failed: {e}"}
@@ -286,7 +295,7 @@ def diarize(cfg: Config, job: Job) -> dict:
 
     job.work.mkdir(exist_ok=True)
     atomic_write_json(job.work / "diarization.json", {
-        "engine": f"sherpa-onnx pyannote3 + {cfg.diarize_embedding_model}",
+        "engine": f"sherpa-onnx {cfg.diarize_embedding_model} per-sentence + k-means",
         "num_speakers": num_speakers,
         "turns": turns,
     })

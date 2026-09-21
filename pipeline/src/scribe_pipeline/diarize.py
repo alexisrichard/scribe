@@ -1,13 +1,17 @@
-"""Speaker diarization for single-track jobs (D-20).
+"""Speaker diarization for single-track jobs (D-20, D-21).
 
-sherpa-onnx (ONNX runtime, no PyTorch): pyannote segmentation 3.0 + NeMo titanet
-speaker embeddings. Output is neutral turn labels — S1, S2, … in order of first
-appearance — which the raw transcript carries and the treatment layer maps to
-real people. Dual-track jobs never come here: mic/sys roles are ground truth.
+One speaker embedding per transcript sentence (sherpa-onnx extractor, ONNX
+runtime, no PyTorch), then cosine k-means over those embeddings. Output is
+neutral turn labels — S1, S2, … in order of first appearance — which the raw
+transcript carries and the treatment layer maps to real people. Dual-track jobs
+never come here: mic/sys roles are ground truth.
 
-Validated on the first two real meetings (phone room-audio): titanet separates
-the speakers cleanly where the eres2net embedding collapsed to one cluster —
-model choice matters and is config-pinned, not hardcoded.
+Why not pyannote turns (the D-20 design): its segmentation emits long turns of
+one speaker that overlap short turns of the other (S1 2.4–72.3 s around a dozen
+S2 turns), and no rule for mapping sentences onto overlapping turns recovers
+from that — measured on a 14 min two-speaker interview, D-21. Embedding the
+sentences directly skips the turn layer entirely. The embedding model is
+config-pinned; titanet beat eres2net wherever both were measured.
 """
 
 from __future__ import annotations
@@ -17,28 +21,31 @@ import subprocess
 from pathlib import Path
 
 from .config import Config
-from .util import ToolError
 
 log = logging.getLogger("scribe")
 
 SAMPLE_RATE = 16_000
+# Sub-second sentences ("Oui.") give noisy embeddings. Their window is widened
+# forward to this minimum, and they are assigned to clusters but never used to
+# fit them: a few noisy rows flipped a whole partition in testing (D-21).
+MIN_WINDOW_S = 0.6
 
 
 class DiarizationError(Exception):
     pass
 
 
-def run_diarization(cfg: Config, audio: Path, num_speakers: int) -> list[dict]:
-    """Returns turns: [{"start": s, "end": s, "speaker": "S1"}, ...] sorted by
-    start, speakers numbered by first appearance."""
+def run_diarization(cfg: Config, audio: Path, spans: list[tuple[float, float]],
+                    num_speakers: int) -> list[dict]:
+    """Label each (start, end) span. Returns turns aligned 1:1 with the spans
+    that could be embedded: [{"start", "end", "speaker": "S1"}, ...]. Spans
+    with no audio behind them are omitted and stay unlabelled downstream."""
     import numpy as np
     import sherpa_onnx
 
-    segmentation_model = cfg.diarize_models_dir / "sherpa-onnx-pyannote-segmentation-3-0" / "model.onnx"
     embedding_model = cfg.diarize_models_dir / cfg.diarize_embedding_model
-    for model in (segmentation_model, embedding_model):
-        if not model.exists():
-            raise DiarizationError(f"model missing: {model} — run bootstrap.sh")
+    if not embedding_model.exists():
+        raise DiarizationError(f"model missing: {embedding_model} — run bootstrap.sh")
 
     try:
         proc = subprocess.run(
@@ -50,49 +57,98 @@ def run_diarization(cfg: Config, audio: Path, num_speakers: int) -> list[dict]:
         raise DiarizationError(f"audio decode failed: {e}") from e
     samples = np.frombuffer(proc.stdout, dtype=np.float32)
 
-    config = sherpa_onnx.OfflineSpeakerDiarizationConfig(
-        segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
-            pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(
-                model=str(segmentation_model)),
-            num_threads=4,
-        ),
-        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(
-            model=str(embedding_model), num_threads=4),
-        clustering=sherpa_onnx.FastClusteringConfig(num_clusters=num_speakers),
-        min_duration_on=0.3,
-        min_duration_off=0.5,
-    )
-    engine = sherpa_onnx.OfflineSpeakerDiarization(config)
-    if engine.sample_rate != SAMPLE_RATE:
-        raise DiarizationError(f"engine expects {engine.sample_rate} Hz")
+    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+            model=str(embedding_model), num_threads=4))
 
-    result = engine.process(samples).sort_by_start_time()
+    kept: list[tuple[float, float]] = []
+    embeddings = []
+    for start, end in spans:
+        window_end = max(end, start + MIN_WINDOW_S)
+        window = samples[int(start * SAMPLE_RATE):int(window_end * SAMPLE_RATE)]
+        stream = extractor.create_stream()
+        stream.accept_waveform(SAMPLE_RATE, window)
+        stream.input_finished()
+        if not extractor.is_ready(stream):  # span past the end of the audio
+            continue
+        embedding = np.asarray(extractor.compute(stream), dtype=np.float32)
+        if not np.all(np.isfinite(embedding)):  # one NaN row would poison every centroid
+            continue
+        kept.append((start, end))
+        embeddings.append(embedding)
+    if not kept:
+        return []
 
-    # Neutral labels in order of first appearance: the first voice heard is S1.
+    fit = np.array([end - start >= MIN_WINDOW_S for start, end in kept])
+    speakers = assign_speakers(np.stack(embeddings), num_speakers, fit=fit)
+    # The original span, not the widened window: merge matches sentences on it.
+    return [{"start": start, "end": end, "speaker": speaker}
+            for (start, end), speaker in zip(kept, speakers)]
+
+
+def assign_speakers(embeddings, num_speakers: int, fit=None, max_iter: int = 100) -> list[str]:
+    """Cosine k-means with deterministic farthest-first seeding (same input,
+    same labels — a resumed job must not reshuffle speakers). Centroids are
+    fitted on the rows selected by the boolean mask `fit` (all rows if it
+    selects fewer than k), then every row goes to its nearest centroid. Labels
+    are S1, S2, … in order of first appearance. k is capped at the row count."""
+    import numpy as np
+
+    if len(embeddings) == 0:
+        return []
+    everything = embeddings / np.maximum(np.linalg.norm(embeddings, axis=1, keepdims=True), 1e-12)
+    k = max(1, min(num_speakers, len(everything)))
+    points = everything
+    if fit is not None and np.count_nonzero(fit) >= k:
+        points = everything[np.asarray(fit, dtype=bool)]
+
+    # Seed 1: the point least like the overall mean. Each further seed: the
+    # point least like every seed so far.
+    mean = points.mean(axis=0)
+    seeds = [int(np.argmin(points @ mean))]
+    while len(seeds) < k:
+        nearest = np.max(points @ points[seeds].T, axis=1)
+        seeds.append(int(np.argmin(nearest)))
+    centroids = points[seeds]
+
+    assignment = np.argmax(points @ centroids.T, axis=1)
+    for _ in range(max_iter):
+        centroids = np.stack([
+            points[assignment == c].mean(axis=0) if np.any(assignment == c) else centroids[c]
+            for c in range(k)
+        ])
+        centroids /= np.maximum(np.linalg.norm(centroids, axis=1, keepdims=True), 1e-12)
+        updated = np.argmax(points @ centroids.T, axis=1)
+        if np.array_equal(updated, assignment):
+            break
+        assignment = updated
+
+    assignment = np.argmax(everything @ centroids.T, axis=1)
     label_of: dict[int, str] = {}
-    turns = []
-    for segment in result:
-        if segment.speaker not in label_of:
-            label_of[segment.speaker] = f"S{len(label_of) + 1}"
-        turns.append({
-            "start": round(segment.start, 2),
-            "end": round(segment.end, 2),
-            "speaker": label_of[segment.speaker],
-        })
-    return turns
+    for cluster in assignment:
+        label_of.setdefault(int(cluster), f"S{len(label_of) + 1}")
+    return [label_of[int(cluster)] for cluster in assignment]
 
 
 def label_segments(segments: list[dict], turns: list[dict]) -> int:
-    """Assign each transcript segment the speaker with the greatest time
-    overlap; segments with no overlapping turn stay unlabelled. Mutates
-    segments (sets 'label'); returns how many got a label."""
+    """Assign each transcript segment the speaker of the turn with the highest
+    intersection-over-union; segments with no overlapping turn stay
+    unlabelled. IoU rather than raw overlap so a very long turn cannot swallow
+    the short turns it overlaps (turns from the pre-D-21 pyannote engine do
+    overlap). Mutates segments (sets 'label'); returns how many got a label."""
     labelled = 0
     for segment in segments:
-        best_label, best_overlap = None, 0.0
+        best_label, best_score = None, 0.0
         for turn in turns:
+            if (segment["start"], segment["end"]) == (turn["start"], turn["end"]):
+                best_label = turn["speaker"]  # exact span: covers zero-length sentences too
+                break
             overlap = min(segment["end"], turn["end"]) - max(segment["start"], turn["start"])
-            if overlap > best_overlap:
-                best_label, best_overlap = turn["speaker"], overlap
+            if overlap <= 0:
+                continue
+            union = max(segment["end"], turn["end"]) - min(segment["start"], turn["start"])
+            if overlap / union > best_score:
+                best_label, best_score = turn["speaker"], overlap / union
         if best_label is not None:
             segment["label"] = best_label
             labelled += 1

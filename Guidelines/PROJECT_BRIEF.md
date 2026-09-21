@@ -58,8 +58,8 @@ Working end to end on this Mac, unattended:
 - **Pipeline worker** — launchd agent, verified on real French and English meetings. Apple
   whisper.cpp `large-v3-turbo` with VAD and a repetition tripwire (D-21, engine selectable —
   Apple SpeechAnalyzer retained behind one config line), measured language detection with a
-  confidence floor (D-20),
-  single-track diarization, checksum-verified Opus archive, retention with dry-run default.
+  confidence floor (D-20), single-track diarization (per-sentence embeddings + k-means, D-21),
+  checksum-verified Opus archive, retention with dry-run default.
 - **Vault** — `~/Documents/Vault/Neverhack`. Raw transcripts land buried in
   `_scribe/transcripts/`; the visible layer is LLM-treated notes owned by the NeverHack
   project (D-19). No LiveSync yet.
@@ -67,6 +67,10 @@ Working end to end on this Mac, unattended:
 **Proven by real runs:** a Chrome capture produced a job folder that the pipeline transcribed
 and published automatically; two real 50-minute meetings (French, thick accent; English,
 Italian accent) transcribed and diarized.
+
+**Dev setup:** `cd pipeline && uv sync && ../scripts/link-onnxruntime.sh .venv`, then
+`.venv/bin/python -m pytest` (93 tests as of 2026-09-17). Without the link script,
+`import sherpa_onnx` fails in any fresh venv.
 
 ### The one thing still unproven
 

@@ -402,3 +402,56 @@ than treated as forced.
 
 **Escape hatch, unchanged:** `engine = "apple"` restores the previous behaviour in one line. Both
 paths stay tested.
+
+---
+
+### D-21 — Diarization labels sentences by embedding, not by pyannote turns (2026-09-17)
+
+**Amends D-20 §3.** The diarize stage no longer runs pyannote segmentation. It embeds every
+transcript sentence (the same split merge emits) with the config-pinned speaker model. It
+fits cosine k-means (k = `num_speakers`, deterministic farthest-first seeding) on the
+sentences of at least 0.6 s, then assigns every sentence, sub-second ones included, to the
+nearest centroid. It writes one turn per sentence, so merge's mapping is exact.
+`label_segments` now matches an exact span first and otherwise scores turns by IoU rather
+than absolute overlap. That way a long turn cannot swallow the short turns it overlaps, and
+a short sentence inside a longer one gets its own turn. Every diarize run first deletes
+`diarization.json`, so a failed re-run can't leave old labels behind for merge.
+
+**Why:** on a 14 min French two-speaker phone interview, pyannote emitted long turns of one
+speaker (S1 2.4–72.3 s) overlapping short turns of the other, and max-overlap labelled 99.8 %
+of speech S1. The turns themselves were wrong, so no mapping rule could recover: on the same
+turns IoU reached 55 % agreement (6/8 hand-checked anchor lines), and "largest segment
+fraction, shorter turn wins" reached 54 % (4/8). Per-sentence titanet embeddings + k-means
+with **no anchors** gave a 52/48 split and 8/8 anchors. eres2net also got 8/8, but agreed
+less well with the two-model reference (94 % vs 99 %), so titanet stays the pin.
+
+**Why fit only on ≥ 0.6 s sentences:** a small change to the windows of sub-second
+sentences, which are 14 % of the interview's lines, once flipped the entire partition,
+long sentences included, to 53 % agreement. Farthest-first seeding picks outliers, and noisy
+short embeddings are outliers. With those rows excluded from the fit, the same perturbation
+still scored 99.4 %. On the archived meetings the exclusion is neutral (dzydur, qojk8h). On
+vw0c11 it moved 11 lines, against labels already known to be imperfect. Short windows are
+widened forward to 0.6 s. Centring them instead measured no better on dzydur and much worse
+on the interview.
+
+**Non-regression:** run through the real stages on the two meetings D-20 validated, the new
+labels agree with the archived ones on 97.9 % (fr, 54 min) and 97.1 % (en, 58 min) of speech
+duration. The English disagreements are mostly sub-second backchannels. On lines under 1 s
+the two engines agree only 49 % of the time, which is a coin flip. The old engine usually
+gave such a line the label of the long turn around it. **Neither version has been checked by
+ear, so sub-second labels are unreliable either way.**
+On the 37 min 3-speaker meeting, k = 2 matches the archive at 97.6 %. Whether k = 3 separates
+Alexis from Arthur Bataille (the known titanet merge) is **not yet checked against ground truth**.
+
+**Cost:** ~0.01× realtime (27 s for 54 min), down from ~0.08×. The pyannote segmentation
+model is no longer downloaded by bootstrap.
+
+**Still true:** fail-open; `num_speakers` is a cluster count, so a value above the real number
+of voices makes a spurious cluster. Label names depend on who speaks first, so on the same
+audio they may come out swapped relative to D-20-era archives (dzydur does).
+
+**Deployment note (D-20's, now scripted):** `scripts/link-onnxruntime.sh <venv>` places the
+dylib link and verifies the import. Bootstrap runs it on the runtime venv. A dev venv needs it
+by hand after every `uv sync` that reinstalls sherpa-onnx, because `uv sync` alone leaves
+`import sherpa_onnx` broken. Preloading onnxruntime's dylib doesn't help: its install name
+(`libonnxruntime.1.dylib`) isn't the one sherpa requests.

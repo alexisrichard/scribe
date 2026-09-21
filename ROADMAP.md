@@ -79,8 +79,6 @@ buying anything — it may be sufficient for occasional in-person meetings.
 
 - **Summarization / AI notes.** Out of scope (D-05). Revisit once the employer's data-handling
   policy is known.
-- **Speaker diarization.** Dual-track covers the Mac path (D-13). Only relevant to Phase 3, and
-  only if unlabelled transcripts turn out to be genuinely unusable.
 - **iPhone LLM access to the vault.** Blocked by E2E encryption (D-03) and not worth a decrypting
   sidecar.
 - **Cross-talk suppression.** Assumes headphones. Do not build until observed.

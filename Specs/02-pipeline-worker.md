@@ -111,14 +111,16 @@ A separate stage on purpose: a job whose `transcribe` completed under the pre-D-
 *past* transcribe, and a stage name absent from every existing `progress.json` runs exactly once
 for old and new jobs alike.
 
-### 3b. diarize (D-20)
-Single-track jobs only (dual-track roles are ground truth). sherpa-onnx: pyannote
-segmentation 3.0 + titanet embeddings (config-pinned — the eres2net alternative collapsed
-both voices into one cluster on real phone audio). Neutral `S1`/`S2` labels in
-first-appearance order; treatment maps them to people. **Fail-open**: any failure logs a
-warning and the transcript stays unlabelled. ~0.08x realtime on P-cores; requires
-`ProcessType: Interactive` in the launchd plist — Background/Adaptive pin the work onto
-E-cores (measured 4–6x slower).
+### 3b. diarize (D-20, D-21)
+Single-track jobs only (dual-track roles are ground truth). Reads `transcript-single.json`,
+splits it into the same sentences merge will emit, embeds each sentence with the config-pinned
+sherpa-onnx speaker model (titanet; windows under 0.6 s are widened), and runs cosine k-means
+with k = `num_speakers`, deterministically seeded. Writes one turn per sentence to
+`work/diarization.json`. Neutral `S1`/`S2` labels in first-appearance order; treatment maps
+them to people. No pyannote segmentation: its overlapping long turns mislabelled a whole
+interview (D-21). **Fail-open**: any failure logs a warning and the transcript stays
+unlabelled. ~0.01x realtime; the launchd plist needs `ProcessType: Interactive`, because
+Background/Adaptive pin the work onto E-cores (measured 4–6x slower).
 
 ### 4. merge
 Per-track segments are split to sentence level using word timings (French honorifics and

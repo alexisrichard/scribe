@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     p_process.add_argument("--sys", dest="sys_track", type=Path, help="system/tap track (with --mic)")
     p_process.add_argument("--language", help="pinned language code; omitted = measured detection with a confidence floor (D-20)")
     p_process.add_argument("--started-at", help="ISO8601 start; default derived from file mtime")
-    p_process.add_argument("--speakers", type=int, help="speaker count hint for diarization (single-track; default from config)")
+    p_process.add_argument("--speakers", type=int, help="number of distinct voices for diarization — an exact cluster count, never set it above the real number (single-track; default from config)")
     p_process.add_argument("--run", action="store_true", help="run the worker immediately after")
 
     sub.add_parser("worker", help="drain the inbox (used by launchd)")

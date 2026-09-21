@@ -145,26 +145,11 @@ PY
 mkdir -p "$MODELS_DIR"
 # curl --fail + download-to-temp-then-move: a failed or interrupted download
 # must never leave a partial file that the existence guard then trusts forever.
-if [[ ! -f "$MODELS_DIR/sherpa-onnx-pyannote-segmentation-3-0/model.onnx" ]]; then
-    rm -rf "$MODELS_DIR/sherpa-onnx-pyannote-segmentation-3-0"
-    curl -fL --retry 3 -o "$MODELS_DIR/.seg.tar.bz2" https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2
-    tar xjf "$MODELS_DIR/.seg.tar.bz2" -C "$MODELS_DIR"
-    rm "$MODELS_DIR/.seg.tar.bz2"
-fi
 if [[ ! -f "$MODELS_DIR/nemo_en_titanet_small.onnx" ]]; then
     curl -fL --retry 3 -o "$MODELS_DIR/.titanet.tmp" https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx
     mv "$MODELS_DIR/.titanet.tmp" "$MODELS_DIR/nemo_en_titanet_small.onnx"
 fi
-# sherpa-onnx wheels link libonnxruntime dynamically but don't bundle it; the
-# onnxruntime package has it. Link it where sherpa's rpath looks.
-SHERPA_LIB=$("$RUNTIME/venv/bin/python" -c "import importlib.util, pathlib; print(pathlib.Path(importlib.util.find_spec('sherpa_onnx').origin).parent / 'lib')")
-ORT_DYLIB=("$RUNTIME"/venv/lib/python*/site-packages/onnxruntime/capi/libonnxruntime.*.dylib(N))
-if [[ ${#ORT_DYLIB[@]} -eq 0 ]]; then
-    echo "ERROR: libonnxruntime dylib not found in the runtime venv — the onnxruntime"
-    echo "wheel layout changed; diarization will fail. Check pipeline/pyproject.toml pin."
-    exit 1
-fi
-ln -sf "${ORT_DYLIB[1]}" "$SHERPA_LIB/"
+"$REPO/scripts/link-onnxruntime.sh" "$RUNTIME/venv"
 
 step "capture daemon (ScribeCapture.app)"
 "$REPO/scripts/build-app.sh" --install >/dev/null
