@@ -55,7 +55,7 @@ Working end to end on this Mac, unattended:
   tap + mic through one aggregate device, both tracks from a single IOProc, sample-aligned by
   construction. Auto-trigger on mic acquisition by an allowlisted app, both-edge debounce,
   panic hotkey ⌃⌥⌘D, crash recovery.
-- **Pipeline worker** — launchd agent, verified on real French and English meetings. Apple
+- **Pipeline worker** — launchd agent, verified on real French and English meetings.
   whisper.cpp `large-v3-turbo` with VAD and a repetition tripwire (D-21, engine selectable —
   Apple SpeechAnalyzer retained behind one config line), measured language detection with a
   confidence floor (D-20), single-track diarization (per-sentence embeddings + k-means, D-21),
@@ -69,7 +69,7 @@ and published automatically; two real 50-minute meetings (French, thick accent; 
 Italian accent) transcribed and diarized.
 
 **Dev setup:** `cd pipeline && uv sync && ../scripts/link-onnxruntime.sh .venv`, then
-`.venv/bin/python -m pytest` (93 tests as of 2026-09-17). Without the link script,
+`.venv/bin/python -m pytest` (136 tests as of 2026-09-21). Without the link script,
 `import sherpa_onnx` fails in any fresh venv.
 
 ### The one thing still unproven
