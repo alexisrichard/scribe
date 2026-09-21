@@ -80,7 +80,12 @@ trusting a new meeting app.
 2. Safari's audio family is **unverified** (`[capture.families]` ships a
    `com.apple.WebKit` guess). Chrome is the daily driver.
 3. Phase 0 (CouchDB + LiveSync + restic) not started — needs VPS access and passphrases.
-4. `scribe-cal` calendar access is not granted, so notes render untitled.
+4. `scribe-cal` calendar access **is granted** (confirmed 2026-09-21 from a launchd run:
+   `enrich` recorded `source: scribe-cal, matched: false` with no warning, where a denial
+   exits 5 and logs one). Notes still render untitled whenever no calendar event overlaps
+   the job window — which is always true for a hand-dropped file enqueued with
+   `scribe process`, since `render.py` can only take a title from a calendar match and
+   there is no way to pass one in.
 
 ## Consent
 
