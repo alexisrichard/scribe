@@ -79,6 +79,16 @@ config alias map now exists for exactly this shape:
 "com.apple.Safari" = ["com.apple.WebKit"]
 ```
 
+**Negative result, 2026-09-21:** the alias map was implemented but *dead* for
+anything you configured. `MiniTOML` kept the quotes on quoted keys, so this
+table produced the key `"com.apple.Safari"` (quotes included) while the lookup
+uses the bare bundle id. Every configured entry was dropped and only
+`Config.defaultFamilies` was ever in effect — invisible because the built-in
+default is byte-identical to the line above. Bundle ids contain dots, so
+`[capture.families]` keys *must* be quoted; the table could never have worked
+for a new app. Fixed, with parser tests in `pipeline/tests/test_capture_config.py`.
+Widening the Safari alias below now actually takes effect.
+
 The mechanism is implemented and shipped with that default, **but it has not
 been proven against real Safari audio** — an attempt on 2026-08-01 failed to get
 Safari to play, and the only `com.apple.WebKit.GPU` object present belonged to a

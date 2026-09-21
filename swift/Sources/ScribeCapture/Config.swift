@@ -25,6 +25,16 @@ struct Config: Sendable {
     var minDurationS: Double
     var defaultLanguage: String
     var heartbeatS: Double
+    /// Non-fatal complaints raised while parsing, to be logged once the log
+    /// file is known. `load()` runs before `Log.fileURL` is set, so warning
+    /// from inside it would reach stderr only.
+    var warnings: [String]
+    /// Setting names that were actually read from the file, as opposed to
+    /// falling back to a built-in default. The defaults deliberately mirror
+    /// the shipped example config, so a knob that silently failed to parse
+    /// reads back as exactly the value you meant — provenance is the only way
+    /// to tell "it worked" from "it was ignored".
+    var fromConfig: Set<String>
 
     var inbox: URL { jobsRoot.appendingPathComponent("inbox") }
     var tmp: URL { jobsRoot.appendingPathComponent(".tmp") }
@@ -52,17 +62,32 @@ struct Config: Sendable {
             throw ConfigError.missingKey("[paths].jobs_root")
         }
 
+        let (families, familyWarnings) = Config.parseFamilies(toml)
+
+        // Read once, so presence in the file can be reported separately from
+        // the value that ends up in use.
+        let heartbeat = toml.double("capture", "heartbeat_s")
+        let quick = toml.stringArray("capture", "quick")
+        let blocklist = toml.stringArray("capture", "blocklist")
+        var fromConfig: Set<String> = []
+        if heartbeat != nil { fromConfig.insert("heartbeat_s") }
+        if quick != nil { fromConfig.insert("quick") }
+        if blocklist != nil { fromConfig.insert("blocklist") }
+        if !families.isEmpty { fromConfig.insert("families") }
+
         return Config(
             jobsRoot: expand(jobsRoot),
             stateDir: expand(toml.string("paths", "state_dir") ?? "~/.local/state/scribe"),
             calBinary: toml.string("tools", "cal") ?? "scribe-cal",
-            quick: toml.stringArray("capture", "quick") ?? defaultQuick,
-            families: defaultFamilies.merging(
-                Config.parseFamilies(toml)) { _, configured in configured },
-            blocklist: toml.stringArray("capture", "blocklist") ?? [],
+            quick: quick ?? defaultQuick,
+            families: defaultFamilies.merging(families) { _, configured in configured },
+            blocklist: blocklist ?? [],
             minDurationS: toml.double("worker", "min_duration_s") ?? 30,
             defaultLanguage: toml.string("transcribe", "default_language") ?? "fr",
-            heartbeatS: toml.double("capture", "heartbeat_s") ?? 30
+            heartbeatS: heartbeat ?? 30,
+            // Parser-level complaints first: they explain the fallbacks below them.
+            warnings: toml.warnings + familyWarnings,
+            fromConfig: fromConfig
         )
     }
 
@@ -72,14 +97,27 @@ struct Config: Sendable {
     ]
 
     /// `[capture.families]` — one key per app, each a list of extra prefixes.
-    static func parseFamilies(_ toml: MiniTOML) -> [String: [String]] {
+    ///
+    /// Anything in there that is not a list is almost certainly a `[capture]`
+    /// key that drifted below the `[capture.families]` header: TOML binds keys
+    /// to the nearest table above them, so `start_debounce_s` written after the
+    /// header becomes `capture.families.start_debounce_s` and the daemon
+    /// silently falls back to its default. That is exactly how the debounce
+    /// knobs were dead for a month, so say so out loud rather than skipping.
+    static func parseFamilies(_ toml: MiniTOML) -> ([String: [String]], [String]) {
         var result: [String: [String]] = [:]
-        for key in toml.keys(in: "capture.families") {
+        var warnings: [String] = []
+        for key in toml.keys(in: "capture.families").sorted() {
             if let values = toml.stringArray("capture.families", key) {
                 result[key] = values
+            } else {
+                warnings.append(
+                    "config: [capture.families].\(key) is not a list of bundle-id prefixes "
+                    + "and is being ignored — if it is a [capture] setting, move it ABOVE the "
+                    + "[capture.families] header or it will never take effect")
             }
         }
-        return result
+        return (result, warnings)
     }
 
     /// Fallback for "Teams meeting" so a missing [capture] section still yields
@@ -113,6 +151,10 @@ enum ConfigError: LocalizedError {
 
 struct MiniTOML {
     private var values: [String: [String: Value]] = [:]
+    /// Lines this parser understood as a key/value pair but could not store.
+    /// A subset of TOML is fine; silently discarding a line the user wrote is
+    /// not — that is indistinguishable from the setting having no effect.
+    private(set) var warnings: [String] = []
 
     enum Value {
         case string(String)
@@ -151,7 +193,13 @@ struct MiniTOML {
                 continue
             }
             guard let equals = line.firstIndex(of: "=") else { continue }
-            let key = String(line[line.startIndex..<equals]).trimmingCharacters(in: .whitespaces)
+            let rawKey = String(line[line.startIndex..<equals]).trimmingCharacters(in: .whitespaces)
+            guard let key = unquoteKey(rawKey) else {
+                toml.warnings.append(
+                    "config: [\(table)] key \(rawKey) is malformed (unbalanced quotes) and is "
+                    + "being ignored")
+                continue
+            }
             let raw = String(line[line.index(after: equals)...]).trimmingCharacters(in: .whitespaces)
 
             if raw.hasPrefix("[") {
@@ -162,16 +210,43 @@ struct MiniTOML {
                     pendingKey = key
                     pendingArray = items
                 }
-            } else if raw.hasPrefix("\"") {
+            } else if raw.hasPrefix("\"") || raw.hasPrefix("'") {
+                // Either quote style, matching `unquoteKey`.
                 toml.values[table, default: [:]][key] =
-                    .string(raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"")))
+                    .string(raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")))
             } else if raw == "true" || raw == "false" {
                 toml.values[table, default: [:]][key] = .bool(raw == "true")
             } else if let number = Double(raw) {
                 toml.values[table, default: [:]][key] = .double(number)
+            } else if let number = Double(raw.replacingOccurrences(of: "_", with: "")),
+                      raw.contains("_") {
+                // TOML allows digit separators (1_000). Accepting them costs a
+                // line; dropping them costs a setting that reads as its default.
+                toml.values[table, default: [:]][key] = .double(number)
+            } else {
+                // The whole point of this change: a value this parser cannot
+                // read must never look the same as a value that was never set.
+                toml.warnings.append(
+                    "config: [\(table)].\(key) = \(raw) is not a value this parser understands "
+                    + "and is being ignored — the built-in default will be used instead")
             }
         }
         return toml
+    }
+
+    /// Strips a TOML quoted key, rejecting one whose quoting is unbalanced.
+    /// Bundle ids contain dots, so `[capture.families]` entries MUST be quoted
+    /// — and TOML allows either quote style, so honouring only `"` silently
+    /// dropped every `'com.apple.Safari'` alias.
+    private static func unquoteKey(_ raw: String) -> String? {
+        guard let first = raw.first else { return nil }
+        if first == "\"" || first == "'" {
+            guard raw.count >= 2, raw.last == first else { return nil }
+            let inner = String(raw.dropFirst().dropLast())
+            return inner.contains(first) ? nil : inner
+        }
+        // A bare key may not contain quotes at all.
+        return raw.contains("\"") || raw.contains("'") ? nil : raw
     }
 
     private static func insideQuotes(_ line: String, before index: String.Index) -> Bool {
@@ -181,7 +256,7 @@ struct MiniTOML {
     private static func parseArrayItems(_ text: String) -> [String] {
         text.trimmingCharacters(in: CharacterSet(charactersIn: "[], "))
             .split(separator: ",")
-            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"")) }
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) }
             .filter { !$0.isEmpty }
     }
 

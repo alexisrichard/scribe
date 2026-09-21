@@ -87,13 +87,18 @@ quick = ["com.microsoft.teams2", "com.microsoft.teams"]
 blocklist = []
 heartbeat_s = 30        # refresh of recording.json, the worker's gate
 
+# Removed with the auto-trigger (D-23): allowlist, start_debounce_s,
+# stop_debounce_s. They only governed what the daemon was allowed to start by
+# itself. Nothing reads them now.
+
+# ⚠ [capture.families] is a SUBTABLE — it must stay LAST in [capture].
+#   TOML binds a key to the nearest table header above it, so any new [capture]
+#   setting added below this line becomes capture.families.<key> and is read by
+#   nothing, while the daemon silently uses its built-in default. That is how
+#   the debounce knobs were dead for a month. Add new [capture] keys ABOVE.
+#
 # Apps whose audio helpers do NOT share the app's bundle prefix. Chrome, Teams,
 # Slack and Electron apps use <bundle>.* and need no entry; Safari renders audio
 # in com.apple.WebKit.* (UNVERIFIED — see Specs/01).
-#
-# KEEP THIS TABLE LAST in [capture]. Bare keys after a [x.y] header belong to
-# that table, so anything added below lands in `capture.families` and is read by
-# nothing — which is how start_debounce_s/stop_debounce_s/heartbeat_s were
-# silently ignored for a month.
 [capture.families]
 "com.apple.Safari" = ["com.apple.WebKit"]
