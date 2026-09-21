@@ -19,7 +19,7 @@ beyond the free me/them split, real-time transcription.
 
 | | |
 |---|---|
-| Mac | MacBook Pro, Apple M1 Pro, 16 GB RAM, macOS Tahoe 26.5.1 |
+| Mac | MacBook Pro, Apple M1 Pro, 16 GB RAM, macOS Tahoe 26.6.1 (build 25G76) |
 | Server | Existing Hetzner VPS (specs TBC — check disk before sizing the archive) |
 | Phone | iPhone, Obsidian mobile |
 | Portable recorder | **Not purchased.** Phase 3, deferred. |
