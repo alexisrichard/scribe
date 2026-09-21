@@ -37,17 +37,23 @@ enum JobWriter {
                          result: CaptureEngine.Result, bundleID: String?,
                          triggerApp: String?, notes: String?,
                          timeSource: String = "exact") throws -> String {
+        // Roles and channel counts come from the engine, which is the only thing
+        // that knows what it actually recorded. A mic-only capture reports one
+        // track with role "single" — NOT "mic". The pipeline's diarize stage
+        // gates on `roles == ["single"]` exactly, so a one-track job labelled
+        // "mic" would validate, archive and publish, and silently never be
+        // diarized — every speaker merged under one label.
         var tracks: [[String: Any]] = []
-        for (url, role, channels) in [(result.micURL, "mic", 1), (result.sysURL, "sys", 2)] {
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            var track: [String: Any] = [
-                "file": url.lastPathComponent,
-                "role": role,
+        for track in result.tracks {
+            guard FileManager.default.fileExists(atPath: track.url.path) else { continue }
+            var entry: [String: Any] = [
+                "file": track.url.lastPathComponent,
+                "role": track.role,
                 "sample_rate": Int(result.sampleRate),
-                "channels": channels,
+                "channels": track.channels,
             ]
-            if let digest = sha256(url) { track["sha256"] = digest }
-            tracks.append(track)
+            if let digest = sha256(track.url) { entry["sha256"] = digest }
+            tracks.append(entry)
         }
 
         var meta: [String: Any] = [

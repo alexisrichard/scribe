@@ -1,4 +1,6 @@
-// RecordingController — ties trigger, capture, job emission and the worker gate.
+// RecordingController — ties the chosen mode, capture, job emission and the
+// worker gate. There is no trigger any more: recording starts only from an
+// explicit menu choice (D-23).
 //
 // Also owns ~/.local/state/scribe/recording.json, the contract the pipeline
 // worker reads before every stage: while this file says recording with a fresh
@@ -20,7 +22,6 @@ final class RecordingController {
 
     private let config: Config
     private let engine = CaptureEngine()
-    private let monitor: AudioProcessMonitor
     private var staging: URL?
     private var jobID: String?
     private var target: AudioProcess?
@@ -39,8 +40,6 @@ final class RecordingController {
 
     init(config: Config) {
         self.config = config
-        self.monitor = AudioProcessMonitor(config: config)
-        self.monitor.delegate = self
     }
 
     /// False when another instance already owns the daemon role. Two instances
@@ -60,7 +59,6 @@ final class RecordingController {
 
     func start() {
         recoverOrphans()
-        monitor.start()
         // Only clear the gate if it is not currently claiming a live recording:
         // clearing another instance's true would let the worker transcribe
         // during a meeting (invariant #3).
@@ -69,7 +67,39 @@ final class RecordingController {
 
     // MARK: - Capture lifecycle
 
-    func beginCapture(target: AudioProcess, manual: Bool = false) {
+    /// "Teams meeting": tap the first configured quick-list family that is
+    /// actually rendering audio. If none is — you clicked record before joining,
+    /// which is the natural order — record the room instead of refusing. On
+    /// speakers that captures the whole call anyway, and it yields a `single`
+    /// job, which the pipeline diarizes.
+    func startTeams() {
+        for bundleID in config.quick {
+            if let process = resolveProcess(forFamily: bundleID) {
+                beginCapture(target: process)
+                return
+            }
+        }
+        let names = config.quick.compactMap { appName(for: $0) }.first
+        Log.info("quick-list app has no audio process yet — recording the room instead")
+        beginCapture(target: nil,
+                     startupNote: "\(names ?? "The call") isn't playing audio yet — "
+                                + "recording the room. Stop and restart once the call is up "
+                                + "if you want its audio on a separate track.")
+    }
+
+    /// "In person meeting": microphone only. No tap, no aggregate device, and
+    /// no Screen & System Audio Recording permission involved.
+    func startInPerson() {
+        beginCapture(target: nil)
+    }
+
+    /// "Other ▸": an app the user picked explicitly from the submenu.
+    func startApp(_ process: AudioProcess) {
+        beginCapture(target: process)
+    }
+
+    /// `target == nil` means mic-only (in-person).
+    func beginCapture(target: AudioProcess?, startupNote: String? = nil) {
         guard !engine.isRunning else { return }
         let startedAt = Date()
         do {
@@ -80,33 +110,51 @@ final class RecordingController {
             self.staging = staging
             self.jobID = jobID
             self.target = target
-            try engine.start(target: target, directory: staging,
-                             blocklist: config.blocklist,
-                             aliases: config.families[target.appBundleID] ?? [])
+            if let target {
+                try engine.start(target: target, directory: staging,
+                                 blocklist: config.blocklist,
+                                 aliases: config.families[target.appBundleID] ?? [])
+            } else {
+                try engine.startMicOnly(directory: staging)
+            }
             writeRecordingState(recording: true, jobID: jobID)
             startHeartbeat()
             startWatchdog()
-            if manual { monitor.noteManualStart(target) }
             delegate?.recordingStateChanged(isRecording: true, since: engine.startedAt)
-            notify("Recording started", appName(for: target.appBundleID) ?? target.appBundleID)
+            let what = target.map { appName(for: $0.appBundleID) ?? $0.appBundleID }
+                ?? "In person — microphone only"
+            notify("Recording started", startupNote ?? what)
         } catch {
             Log.error("capture failed to start: \(error.localizedDescription)")
             if let staging { JobWriter.discard(staging: staging) }
-            monitor.noteStartFailed()
             reset()
             notify("scribe: recording failed to start", error.localizedDescription)
         }
     }
 
+    /// First audio process object belonging to `bundleID`'s family, if the app
+    /// is currently rendering audio. Matching is family-wide because meeting
+    /// apps render in helper processes — `com.google.Chrome` itself usually has
+    /// no audio process at all.
+    private func resolveProcess(forFamily bundleID: String) -> AudioProcess? {
+        let family = CoreAudioHelpers.processObjects(
+            inFamily: bundleID, aliases: config.families[bundleID] ?? [])
+        guard let objectID = family.first else { return nil }
+        var pid: pid_t = 0
+        _ = CoreAudioHelpers.data(objectID, kAudioProcessPropertyPID, &pid)
+        let own = CoreAudioHelpers.string(objectID, kAudioProcessPropertyBundleID) ?? bundleID
+        return AudioProcess(objectID: objectID, pid: pid,
+                            bundleID: own, appBundleID: bundleID)
+    }
+
     /// Normal end: finalize into inbox/ if the recording is worth keeping.
-    func endCapture(manual: Bool = false) {
+    func endCapture() {
         guard engine.isRunning, let staging, let jobID else { return }
         let bundleID = engine.targetBundleID
         guard let result = engine.stop() else { return }
         stopHeartbeat()
         stopWatchdog()
         clearRecordingState()
-        if manual { monitor.noteManualStop() }
 
         if let writeError = result.writeError {
             Log.error("write error during capture: \(writeError)")
@@ -127,6 +175,10 @@ final class RecordingController {
         // A digitally silent track means a permission was never granted — the
         // spike proved macOS fails silently here. Say so loudly; still keep the
         // recording, because half a meeting beats none.
+        //
+        // `sysSilent` is false by construction for a mic-only capture: an
+        // in-person meeting has no tap, so warning that "the other side was
+        // silent" would be both wrong and alarming on every desk conversation.
         var notes: [String] = []
         if result.sysSilent {
             notes.append("sys track is digitally silent — system audio recording permission?")
@@ -160,40 +212,10 @@ final class RecordingController {
         stopHeartbeat()
         stopWatchdog()
         clearRecordingState()
-        monitor.noteManualStop()
         JobWriter.discard(staging: staging)
         reset()
         delegate?.recordingStateChanged(isRecording: false, since: nil)
         notify("Recording discarded", "Nothing was saved.")
-    }
-
-    /// Manual start picks the frontmost allowlisted mic holder, else the
-    /// frontmost app, so in-person desk conversations can be captured too.
-    func manualStart() {
-        if let holder = monitor.micHolders().first {
-            beginCapture(target: holder, manual: true)
-            return
-        }
-        guard let frontmost = NSWorkspace.shared.frontmostApplication,
-              let bundleID = frontmost.bundleIdentifier else {
-            notify("scribe: cannot start", "No frontmost app to tap.")
-            return
-        }
-        // Prefer a process object from the app's family that actually exists in
-        // the HAL — the main process often has none (Chrome, Teams, Electron).
-        let family = CoreAudioHelpers.processObjects(
-            inFamily: bundleID, aliases: config.families[bundleID] ?? [])
-        guard let objectID = family.first
-                ?? CoreAudioHelpers.processObject(forPID: frontmost.processIdentifier) else {
-            notify("scribe: cannot start",
-                   "\(frontmost.localizedName ?? bundleID) has no audio process yet. "
-                 + "Start the audio or the call first, then try again.")
-            return
-        }
-        beginCapture(target: AudioProcess(objectID: objectID,
-                                          pid: frontmost.processIdentifier,
-                                          bundleID: bundleID,
-                                          appBundleID: bundleID), manual: true)
     }
 
     private func reset() {
@@ -221,7 +243,13 @@ final class RecordingController {
             // in-flight work (review B4).
             guard FileManager.default.fileExists(
                 atPath: entry.appendingPathComponent(Self.ownerMarker).path) else { continue }
-            let mic = entry.appendingPathComponent("mic.wav")
+            // A crashed in-person capture wrote audio.wav, not mic.wav. Looking
+            // only for mic.wav would silently discard it.
+            let dualMic = entry.appendingPathComponent(CaptureEngine.dualMicFilename)
+            let single = entry.appendingPathComponent(CaptureEngine.singleFilename)
+            let isMicOnly = !FileManager.default.fileExists(atPath: dualMic.path)
+                && FileManager.default.fileExists(atPath: single.path)
+            let mic = isMicOnly ? single : dualMic
             guard FileManager.default.fileExists(atPath: mic.path) else {
                 JobWriter.discard(staging: entry)
                 continue
@@ -243,12 +271,22 @@ final class RecordingController {
                 JobWriter.discard(staging: entry)
                 continue
             }
-            // Read the real rate off the file rather than asserting one.
-            let recoveredRate = (try? AVAudioFile(forReading: mic))?.fileFormat.sampleRate ?? 48_000
+            // Read the real rate and channel count off the file rather than
+            // asserting them — the recovered job's meta must describe what is
+            // actually on disk.
+            let recovered = try? AVAudioFile(forReading: mic)
+            let recoveredRate = recovered?.fileFormat.sampleRate ?? 48_000
+            let recoveredChannels = Int(recovered?.fileFormat.channelCount ?? 1)
+            let tracks: [CaptureEngine.Track] = isMicOnly
+                ? [CaptureEngine.Track(url: single, role: "single", channels: recoveredChannels)]
+                : [CaptureEngine.Track(url: dualMic, role: "mic", channels: recoveredChannels),
+                   CaptureEngine.Track(url: entry.appendingPathComponent(CaptureEngine.sysFilename),
+                                       role: "sys", channels: 2)]
             let result = CaptureEngine.Result(
-                micURL: mic, sysURL: entry.appendingPathComponent("sys.wav"),
+                tracks: tracks,
                 startedAt: started, endedAt: modified, duration: duration,
-                sampleRate: recoveredRate, micSilent: false, sysSilent: false, writeError: nil)
+                sampleRate: recoveredRate, micSilent: false, sysSilent: false,
+                isMicOnly: isMicOnly, writeError: nil)
             do {
                 try JobWriter.finalize(config: config, staging: entry, jobID: jobID,
                                        result: result, bundleID: nil, triggerApp: nil,
@@ -295,24 +333,30 @@ final class RecordingController {
         if let writeError = engine.currentWriteError {
             Log.error("stopping capture: \(writeError)")
             notify("scribe: recording stopped", writeError)
-            endCapture(manual: true)
+            endCapture()
             return
         }
         // The tap can die mid-meeting when the app replaces the helper that
         // renders audio; the process list was a snapshot taken at start.
-        if engine.currentSysPeak > 0 {
-            sysQuietSince = nil
-            engine.resetSysWindowPeak()
-        } else if let quiet = sysQuietSince {
-            if !warnedTapLost, Date().timeIntervalSince(quiet) >= 120 {
-                warnedTapLost = true
-                Log.error("tap has carried no audio for 2 minutes — helper restarted?")
-                notify("scribe: lost the meeting audio",
-                       "No audio from the app for 2 minutes. Stop and restart the recording "
-                     + "if the call is still going.")
+        //
+        // Skipped entirely for a mic-only capture: there is no tap, so the peak
+        // is permanently 0 and this would fire "lost the meeting audio" two
+        // minutes into every in-person conversation.
+        if !engine.isMicOnly {
+            if engine.currentSysPeak > 0 {
+                sysQuietSince = nil
+                engine.resetSysWindowPeak()
+            } else if let quiet = sysQuietSince {
+                if !warnedTapLost, Date().timeIntervalSince(quiet) >= 120 {
+                    warnedTapLost = true
+                    Log.error("tap has carried no audio for 2 minutes — helper restarted?")
+                    notify("scribe: lost the meeting audio",
+                           "No audio from the app for 2 minutes. Stop and restart the recording "
+                         + "if the call is still going.")
+                }
+            } else {
+                sysQuietSince = Date()
             }
-        } else {
-            sysQuietSince = Date()
         }
 
         let frames = engine.currentFrameCount
@@ -329,7 +373,7 @@ final class RecordingController {
             Log.error("no audio for 20s — input device gone? finalizing")
             notify("scribe: audio stopped",
                    "No audio for 20 seconds (device change?). Saving what was captured.")
-            endCapture(manual: true)
+            endCapture()
         }
     }
 
@@ -384,12 +428,3 @@ final class RecordingController {
     }
 }
 
-extension RecordingController: AudioProcessMonitorDelegate {
-    nonisolated func monitorDidConfirmStart(_ process: AudioProcess) {
-        Task { @MainActor in self.beginCapture(target: process) }
-    }
-
-    nonisolated func monitorDidConfirmStop() {
-        Task { @MainActor in self.endCapture() }
-    }
-}

@@ -37,7 +37,8 @@ the domain vocabulary better. Turbo is what runs.
 ## The four components
 
 1. **Capture daemon** (`Specs/01-capture-daemon.md`) — Swift menu bar app. Core Audio process
-   taps. Auto-triggers when an allowlisted app acquires the mic. Emits dual-track audio + metadata.
+   taps. Three explicit modes — Teams meeting / In person meeting / Other (D-23). Emits
+   dual-track audio, or a single mic track for an in-person meeting, plus metadata.
 2. **Pipeline worker** (`Specs/02-pipeline-worker.md`) — Python, launchd. VAD → transcribe →
    merge → markdown → vault → archive → retention.
 3. **Vault sync** (`Specs/03-vault-sync.md`) — CouchDB + Caddy on Hetzner, Obsidian Self-hosted
@@ -53,8 +54,9 @@ Working end to end on this Mac, unattended:
 - **Capture daemon** — `ScribeCapture.app` (menu bar, `com.alexisrichard.scribe`, signed with a
   stable Apple Development identity). Core Audio process taps are **proven** on macOS 26.6:
   tap + mic through one aggregate device, both tracks from a single IOProc, sample-aligned by
-  construction. Auto-trigger on mic acquisition by an allowlisted app, both-edge debounce,
-  panic hotkey ⌃⌥⌘D, crash recovery.
+  construction. Recording starts only when a human picks a mode (D-23) — the auto-trigger and
+  its debounce are gone. Mic-only capture for in-person meetings needs no system-audio grant.
+  Panic hotkey ⌃⌥⌘D, crash recovery.
 - **Pipeline worker** — launchd agent, verified on real French and English meetings.
   whisper.cpp `large-v3-turbo` with VAD and a repetition tripwire (D-21, engine selectable —
   Apple SpeechAnalyzer retained behind one config line), measured language detection with a

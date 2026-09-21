@@ -23,9 +23,10 @@ import Foundation
 /// access happens only after AudioDeviceStop.
 final class CaptureSink: @unchecked Sendable {
     let micFile: AVAudioFile
-    let sysFile: AVAudioFile
+    /// nil in mic-only mode — an in-person meeting has no app to tap.
+    let sysFile: AVAudioFile?
     let micFormat: AVAudioFormat
-    let sysFormat: AVAudioFormat
+    let sysFormat: AVAudioFormat?
 
     var micFrames: AVAudioFramePosition = 0
     var sysFrames: AVAudioFramePosition = 0
@@ -35,17 +36,21 @@ final class CaptureSink: @unchecked Sendable {
     var sysPeak: Float = 0
     var sysWindowPeak: Float = 0
     var writeError: String?
-    let tapBufferIndex: Int
+    /// nil in mic-only mode: there is no tap buffer and the IO block must not
+    /// go looking for one. Non-nil is the verified index of the tap buffer.
+    let tapBufferIndex: Int?
 
-    init(micFile: AVAudioFile, sysFile: AVAudioFile,
-         micFormat: AVAudioFormat, sysFormat: AVAudioFormat,
-         tapBufferIndex: Int) {
+    init(micFile: AVAudioFile, sysFile: AVAudioFile?,
+         micFormat: AVAudioFormat, sysFormat: AVAudioFormat?,
+         tapBufferIndex: Int?) {
         self.tapBufferIndex = tapBufferIndex
         self.micFile = micFile
         self.sysFile = sysFile
         self.micFormat = micFormat
         self.sysFormat = sysFormat
     }
+
+    var isMicOnly: Bool { sysFile == nil }
 }
 
 enum CaptureError: LocalizedError {
@@ -71,13 +76,25 @@ enum CaptureError: LocalizedError {
 }
 
 final class CaptureEngine {
+    /// Track filenames. `audio.wav` is the pipeline's canonical single-track
+    /// name (Guidelines/ARCHITECTURE.md) — a mic-only job is a `single`-role
+    /// job, not a dual job missing half its tracks.
+    static let dualMicFilename = "mic.wav"
+    static let sysFilename = "sys.wav"
+    static let singleFilename = "audio.wav"
+
     private(set) var isRunning = false
     private(set) var startedAt: Date?
     private(set) var targetBundleID: String?
     private(set) var directory: URL?
+    /// Set at start; decides the track roles the Result reports.
+    private(set) var isMicOnly = false
 
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
+    /// The raw input device a mic-only capture runs its IOProc on. Unlike the
+    /// aggregate it is owned by the system, so it is stopped but never destroyed.
+    private var micOnlyDevice = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private var sink: CaptureSink?
     private var sampleRate: Double = 48_000
@@ -169,26 +186,14 @@ final class CaptureEngine {
                                       channels: AVAudioChannelCount(micChannels))!
         let sysFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate,
                                       channels: AVAudioChannelCount(tapChannels))!
-        let settings: (AVAudioFormat) -> [String: Any] = { format in
-            [AVFormatIDKey: kAudioFormatLinearPCM,
-             AVSampleRateKey: format.sampleRate,
-             AVNumberOfChannelsKey: format.channelCount,
-             // Int16, not float32: float32 costs ~2 GB/meeting-hour and RIFF's
-             // 32-bit chunk size wraps at ~3.1 h, silently corrupting long
-             // recordings. Int16 at 48 kHz is archive-grade and the pipeline
-             // re-encodes to Opus anyway (review M6).
-             AVLinearPCMBitDepthKey: 16,
-             AVLinearPCMIsFloatKey: false,
-             AVLinearPCMIsNonInterleaved: false]
-        }
-        let micURL = directory.appendingPathComponent("mic.wav")
-        let sysURL = directory.appendingPathComponent("sys.wav")
+        let micURL = directory.appendingPathComponent(CaptureEngine.dualMicFilename)
+        let sysURL = directory.appendingPathComponent(CaptureEngine.sysFilename)
         let micFile: AVAudioFile
         let sysFile: AVAudioFile
         do {
-            micFile = try AVAudioFile(forWriting: micURL, settings: settings(micFormat),
+            micFile = try AVAudioFile(forWriting: micURL, settings: fileSettings(micFormat),
                                       commonFormat: .pcmFormatFloat32, interleaved: false)
-            sysFile = try AVAudioFile(forWriting: sysURL, settings: settings(sysFormat),
+            sysFile = try AVAudioFile(forWriting: sysURL, settings: fileSettings(sysFormat),
                                       commonFormat: .pcmFormatFloat32, interleaved: false)
         } catch {
             cleanup()
@@ -218,10 +223,90 @@ final class CaptureEngine {
         }
 
         isRunning = true
+        isMicOnly = false
         startedAt = Date()
         targetBundleID = target.appBundleID
         self.directory = directory
         Log.info("capture started: \(target.bundleID) -> \(directory.lastPathComponent) @ \(Int(sampleRate)) Hz")
+    }
+
+    /// Starts a MIC-ONLY capture into `directory`, producing `audio.wav`.
+    ///
+    /// For an in-person meeting there is no app to tap, so this is a plain
+    /// IOProc on the default input device: no process tap, no aggregate device,
+    /// no drift compensation, and none of `start`'s stream-layout failure modes.
+    ///
+    /// It also needs only the Microphone TCC grant — Screen & System Audio
+    /// Recording is never touched, because nothing is being tapped. A desk
+    /// conversation is the least invasive thing this daemon can record.
+    func startMicOnly(directory: URL) throws {
+        precondition(!isRunning)
+
+        guard let inputDevice = CoreAudioHelpers.defaultInputDevice() else {
+            throw CaptureError.noInputDevice
+        }
+        sampleRate = CoreAudioHelpers.nominalSampleRate(inputDevice)
+
+        // Verify the device's real input layout rather than assuming mono, for
+        // the same reason start() does: a stereo USB interface would otherwise
+        // have its channel count mis-declared in the WAV header.
+        let layout = CoreAudioHelpers.inputBufferLayout(inputDevice)
+        guard let micChannels = layout.first, micChannels >= 1 else {
+            throw CaptureError.unexpectedStreamLayout(layout)
+        }
+        Log.info("mic-only input layout: \(layout) (recording buffer 0, \(micChannels) ch)")
+
+        let micFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate,
+                                      channels: AVAudioChannelCount(micChannels))!
+        let micURL = directory.appendingPathComponent(CaptureEngine.singleFilename)
+        let micFile: AVAudioFile
+        do {
+            micFile = try AVAudioFile(forWriting: micURL, settings: fileSettings(micFormat),
+                                      commonFormat: .pcmFormatFloat32, interleaved: false)
+        } catch {
+            throw CaptureError.fileCreate(error.localizedDescription)
+        }
+        let sink = CaptureSink(micFile: micFile, sysFile: nil,
+                               micFormat: micFormat, sysFormat: nil,
+                               tapBufferIndex: nil)
+        self.sink = sink
+
+        // Same nonisolated-block discipline as start(): a closure formed in an
+        // actor-isolated context traps on the HAL's realtime thread.
+        var proc: AudioDeviceIOProcID?
+        let ioStatus = AudioDeviceCreateIOProcIDWithBlock(
+            &proc, inputDevice, nil, makeCaptureBlock(sink))
+        guard ioStatus == noErr else {
+            micOnlyCleanup(device: inputDevice)
+            throw CaptureError.ioProc(ioStatus)
+        }
+        procID = proc
+        micOnlyDevice = inputDevice
+
+        let startStatus = AudioDeviceStart(inputDevice, proc)
+        guard startStatus == noErr else {
+            micOnlyCleanup(device: inputDevice)
+            throw CaptureError.start(startStatus)
+        }
+
+        isRunning = true
+        isMicOnly = true
+        startedAt = Date()
+        targetBundleID = nil
+        self.directory = directory
+        Log.info("capture started: in-person (mic only) -> \(directory.lastPathComponent) @ \(Int(sampleRate)) Hz")
+    }
+
+    /// Int16, not float32: float32 costs ~2 GB/meeting-hour and RIFF's 32-bit
+    /// chunk size wraps at ~3.1 h, silently corrupting long recordings. Int16 at
+    /// 48 kHz is archive-grade and the pipeline re-encodes to Opus (review M6).
+    private func fileSettings(_ format: AVAudioFormat) -> [String: Any] {
+        [AVFormatIDKey: kAudioFormatLinearPCM,
+         AVSampleRateKey: format.sampleRate,
+         AVNumberOfChannelsKey: format.channelCount,
+         AVLinearPCMBitDepthKey: 16,
+         AVLinearPCMIsFloatKey: false,
+         AVLinearPCMIsNonInterleaved: false]
     }
 
     /// Live progress, for the controller's stall watchdog. Reading these while
@@ -236,34 +321,57 @@ final class CaptureEngine {
     var currentSysPeak: Float { sink?.sysWindowPeak ?? 0 }
     func resetSysWindowPeak() { sink?.sysWindowPeak = 0 }
 
+    /// One recorded track, as the job contract sees it. The engine is the only
+    /// thing that knows the real channel count, so it reports it rather than
+    /// letting the writer guess (it used to hardcode 1 and 2, which lied about
+    /// every stereo input device).
+    struct Track {
+        let url: URL
+        /// "mic" | "sys" | "single" — the pipeline's role enum.
+        let role: String
+        let channels: Int
+    }
+
     struct Result {
-        let micURL: URL
-        let sysURL: URL
+        /// Every track actually written, already carrying its pipeline role.
+        let tracks: [Track]
         let startedAt: Date
         let endedAt: Date
         let duration: TimeInterval
         let sampleRate: Double
         let micSilent: Bool
+        /// Only meaningful when a tap was recorded; always false for mic-only,
+        /// so an in-person meeting cannot trip the "no meeting audio" alarm.
         let sysSilent: Bool
+        let isMicOnly: Bool
         let writeError: String?
     }
 
     @discardableResult
     func stop() -> Result? {
         guard isRunning, let sink, let directory, let startedAt else { return nil }
-        if let procID {
-            AudioDeviceStop(aggregateID, procID)
-            AudioDeviceDestroyIOProcID(aggregateID, procID)
+        let device = isMicOnly ? micOnlyDevice : aggregateID
+        if let procID, device != kAudioObjectUnknown {
+            AudioDeviceStop(device, procID)
+            AudioDeviceDestroyIOProcID(device, procID)
         }
         procID = nil
+        let wasMicOnly = isMicOnly
         cleanup()
         isRunning = false
 
         let endedAt = Date()
         let duration = Double(sink.micFrames) / sampleRate
+        let micChannels = Int(sink.micFormat.channelCount)
+        let tracks: [Track] = wasMicOnly
+            ? [Track(url: directory.appendingPathComponent(CaptureEngine.singleFilename),
+                     role: "single", channels: micChannels)]
+            : [Track(url: directory.appendingPathComponent(CaptureEngine.dualMicFilename),
+                     role: "mic", channels: micChannels),
+               Track(url: directory.appendingPathComponent(CaptureEngine.sysFilename),
+                     role: "sys", channels: Int(sink.sysFormat?.channelCount ?? 2))]
         let result = Result(
-            micURL: directory.appendingPathComponent("mic.wav"),
-            sysURL: directory.appendingPathComponent("sys.wav"),
+            tracks: tracks,
             startedAt: startedAt,
             endedAt: endedAt,
             // Frames only. Falling back to wall clock made a disk-full capture
@@ -273,26 +381,46 @@ final class CaptureEngine {
             // Digital silence, not "quiet": all-zero samples mean the tap or mic
             // was never actually permitted (spike: TCC fails silently).
             micSilent: sink.micPeak == 0,
-            sysSilent: sink.sysPeak == 0,
+            sysSilent: !wasMicOnly && sink.sysPeak == 0,
+            isMicOnly: wasMicOnly,
             writeError: sink.writeError
         )
         self.sink = nil
         self.directory = nil
         self.startedAt = nil
         self.targetBundleID = nil
-        Log.info(String(format: "capture stopped: %.1fs, mic peak %.4f, sys peak %.4f",
-                        result.duration, sink.micPeak, sink.sysPeak))
+        self.isMicOnly = false
+        if wasMicOnly {
+            Log.info(String(format: "capture stopped: %.1fs, mic peak %.4f (mic only)",
+                            result.duration, sink.micPeak))
+        } else {
+            Log.info(String(format: "capture stopped: %.1fs, mic peak %.4f, sys peak %.4f",
+                            result.duration, sink.micPeak, sink.sysPeak))
+        }
         return result
+    }
+
+    /// Unwinds a failed mic-only start. The input device belongs to the system —
+    /// stop the IOProc on it, never destroy it.
+    private func micOnlyCleanup(device: AudioObjectID) {
+        if let procID {
+            AudioDeviceDestroyIOProcID(device, procID)
+        }
+        procID = nil
+        sink = nil
+        micOnlyDevice = kAudioObjectUnknown
     }
 
     private func cleanup() {
         // Roll the IOProc back too, or a failed start leaks it along with two
         // open files until the next attempt.
-        if let procID, aggregateID != kAudioObjectUnknown {
-            AudioDeviceDestroyIOProcID(aggregateID, procID)
+        let device = micOnlyDevice != kAudioObjectUnknown ? micOnlyDevice : aggregateID
+        if let procID, device != kAudioObjectUnknown {
+            AudioDeviceDestroyIOProcID(device, procID)
         }
         procID = nil
         sink = nil
+        micOnlyDevice = kAudioObjectUnknown
         if aggregateID != kAudioObjectUnknown {
             AudioHardwareDestroyAggregateDevice(aggregateID)
             aggregateID = kAudioObjectUnknown
@@ -310,10 +438,24 @@ nonisolated func makeCaptureBlock(_ sink: CaptureSink) -> AudioDeviceIOBlock {
     { _, inInputData, _, _, _ in
         let bufferList = UnsafeMutableAudioBufferListPointer(
             UnsafeMutablePointer(mutating: inInputData))
+        // Mic-only: one device, no tap. Nothing to index past buffer 0, and no
+        // second file to write — so the layout assertion below does not apply.
+        guard let tapBufferIndex = sink.tapBufferIndex,
+              let sysFile = sink.sysFile, let sysFormat = sink.sysFormat else {
+            guard bufferList.count >= 1 else {
+                if sink.writeError == nil {
+                    sink.writeError = "input device delivered no buffers"
+                }
+                return
+            }
+            write(bufferList[0], to: sink.micFile, format: sink.micFormat,
+                  frames: &sink.micFrames, peak: &sink.micPeak, sink: sink)
+            return
+        }
         // Indices were derived from the aggregate's verified stream layout at
         // start(); if the list reshapes under us (device change), record the
         // anomaly rather than writing one track into the other's file.
-        guard bufferList.count == sink.tapBufferIndex + 1 else {
+        guard bufferList.count == tapBufferIndex + 1 else {
             if sink.writeError == nil {
                 sink.writeError = "audio stream layout changed mid-recording (\(bufferList.count) buffers)"
             }
@@ -321,7 +463,7 @@ nonisolated func makeCaptureBlock(_ sink: CaptureSink) -> AudioDeviceIOBlock {
         }
         write(bufferList[0], to: sink.micFile, format: sink.micFormat,
               frames: &sink.micFrames, peak: &sink.micPeak, sink: sink)
-        write(bufferList[sink.tapBufferIndex], to: sink.sysFile, format: sink.sysFormat,
+        write(bufferList[tapBufferIndex], to: sysFile, format: sysFormat,
               frames: &sink.sysFrames, peak: &sink.sysPeak, sink: sink)
         if sink.sysPeak > sink.sysWindowPeak { sink.sysWindowPeak = sink.sysPeak }
     }

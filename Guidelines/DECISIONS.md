@@ -455,3 +455,52 @@ dylib link and verifies the import. Bootstrap runs it on the runtime venv. A dev
 by hand after every `uv sync` that reinstalls sherpa-onnx, because `uv sync` alone leaves
 `import sherpa_onnx` broken. Preloading onnxruntime's dylib doesn't help: its install name
 (`libonnxruntime.1.dylib`) isn't the one sherpa requests.
+
+---
+
+### D-23 — Recording starts only when a human picks a mode; the auto-trigger is removed (2026-09-21)
+
+**Supersedes the trigger half of D-08.** D-08's second half stands: the tap is still scoped to
+one app's process family, never all system audio.
+
+**What:** the menu offers three items — **Teams meeting** (tap the first `[capture].quick`
+family that is rendering audio, plus mic), **In person meeting** (microphone only), and
+**Other ▸** (any app currently making sound). `AudioProcessMonitor` and its debounce state
+machine are gone, along with `[capture].allowlist`, `start_debounce_s` and `stop_debounce_s`,
+which existed only to serve the auto-trigger.
+
+**Why — the frontmost-window heuristic failed twice in four hours on 2026-09-21.** Manual start
+picked its tap target from `NSWorkspace.frontmostApplication`. At 09:55 the frontmost window
+was the Claude desktop app: it tapped `com.anthropic.claudefordesktop` and recorded **68
+minutes of digital silence** (sys peak exactly 0.0000) through a real onboarding meeting, while
+reporting healthy. At 11:48 the frontmost window was Obsidian, which has no audio process
+object, and it refused outright. The meeting survived only because output was the laptop
+speakers, so the built-in mic picked up the whole room.
+
+The heuristic is wrong by construction: during a meeting you are looking at your notes, not at
+the call. No signal available to the machine distinguishes "Teams is running" from "Teams is
+what I am in" — being connected to Teams while recording an in-person conversation is an
+ordinary Tuesday. **The mode must be declared, not inferred.**
+
+**What this costs, accepted deliberately:** D-08 rejected manual triggering because it "loses
+the first minutes of every forgotten meeting". That is now the failure mode. It buys a consent
+posture that is simpler to reason about — nothing is ever captured unless a human chose it —
+and removes the class of bug where the daemon records the wrong thing convincingly.
+
+**Why "In person meeting" is a separate capture path, not a flag.** `CaptureEngine.start`
+creates the process tap unconditionally, puts it in an aggregate device, and requires a
+two-buffer input layout. Mic-only is `startMicOnly`: a plain IOProc on the default input
+device, no tap, no aggregate, no drift compensation. It also needs **only the Microphone TCC
+grant** — Screen & System Audio Recording is never touched, because nothing is being tapped.
+
+**The role is the whole point.** A mic-only capture writes one track with `role: "single"` and
+filename `audio.wav`, never `role: "mic"`. `stages.diarize` gates on `roles == ["single"]`
+exactly; a one-track job labelled `"mic"` validates, archives and publishes, and is *silently
+never diarized* — every voice in the room merged under one label. `tests/test_daemon_contract.py`
+asserts the Swift literal, because nothing downstream would catch the regression.
+
+**"Teams meeting" never refuses.** If no `quick` family has an audio process yet — you clicked
+record before joining, which is the natural order — it starts mic-only and says so. True
+late-attach (upgrading to dual-track when Teams appears) would require rebuilding the aggregate
+device mid-recording, which is the unbuilt "device change mid-recording" gap; it is not
+attempted here.

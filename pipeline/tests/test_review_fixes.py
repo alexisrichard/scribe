@@ -52,6 +52,24 @@ class TestUnequalTracks:
         duration = ffprobe_duration_s(cfg.tool_ffprobe, mix)
         assert duration >= 4.8, f"mix truncated to {duration}s"
 
+    def test_single_track_job_mixes_to_mono(self, cfg):
+        """An "In person meeting" produces one `single`-role track. `_encode_mix`
+        branches on role NAMES (`"mic" in tracks and "sys" in tracks`), so this
+        falls to the else path — which must still produce a playable mix.opus of
+        the right length, because render.py and retention.py both hardcode that
+        filename."""
+        job = make_job(cfg, meta_overrides={
+            "tracks": [{"file": "audio.wav", "role": "single"}]})
+        write_silence_wav(job.path / "audio.wav", 4.0)
+        job.work.mkdir(exist_ok=True)
+
+        mix = job.work / "mix.opus"
+        _encode_mix(cfg, job, job.meta(), mix, duration_s=4.0)
+
+        assert mix.exists(), "single-track job produced no mix.opus"
+        duration = ffprobe_duration_s(cfg.tool_ffprobe, mix)
+        assert duration >= 3.8, f"mono mix truncated to {duration}s"
+
     def test_duration_verification_fails_closed(self, cfg, tmp_path):
         job = make_job(cfg)
         write_silence_wav(job.path / "mic.wav", 2.0)

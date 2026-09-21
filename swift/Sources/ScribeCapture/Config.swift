@@ -12,14 +12,16 @@ struct Config: Sendable {
     var stateDir: URL
     var calBinary: String
 
-    var allowlist: [String]
+    /// Bundle ids behind the "Teams meeting" menu item, tried in order. An
+    /// ORDERED ARRAY, not a table: MiniTOML's `keys(in:)` returns Dictionary
+    /// order, and a consent surface whose items reshuffle between openings is
+    /// not acceptable.
+    var quick: [String]
     /// Extra bundle-id prefixes that belong to an app's audio family, for apps
     /// whose helpers do not share the app's prefix. Safari renders audio in
     /// com.apple.WebKit.*, which no prefix rule would ever match.
     var families: [String: [String]]
     var blocklist: [String]
-    var startDebounceS: Double
-    var stopDebounceS: Double
     var minDurationS: Double
     var defaultLanguage: String
     var heartbeatS: Double
@@ -54,12 +56,10 @@ struct Config: Sendable {
             jobsRoot: expand(jobsRoot),
             stateDir: expand(toml.string("paths", "state_dir") ?? "~/.local/state/scribe"),
             calBinary: toml.string("tools", "cal") ?? "scribe-cal",
-            allowlist: toml.stringArray("capture", "allowlist") ?? defaultAllowlist,
+            quick: toml.stringArray("capture", "quick") ?? defaultQuick,
             families: defaultFamilies.merging(
                 Config.parseFamilies(toml)) { _, configured in configured },
             blocklist: toml.stringArray("capture", "blocklist") ?? [],
-            startDebounceS: toml.double("capture", "start_debounce_s") ?? 10,
-            stopDebounceS: toml.double("capture", "stop_debounce_s") ?? 30,
             minDurationS: toml.double("worker", "min_duration_s") ?? 30,
             defaultLanguage: toml.string("transcribe", "default_language") ?? "fr",
             heartbeatS: toml.double("capture", "heartbeat_s") ?? 30
@@ -82,17 +82,18 @@ struct Config: Sendable {
         return result
     }
 
-    /// Verified bundle IDs are the config's job; these are the fallback set from
-    /// Spec 01 so a missing [capture] section still yields a working daemon.
-    static let defaultAllowlist = [
-        "us.zoom.xos",
+    /// Fallback for "Teams meeting" so a missing [capture] section still yields
+    /// a working daemon. Both ids are needed: `bundleID(_:belongsTo:)` matches
+    /// exactly or on a dot-prefix, so `com.microsoft.teams` does NOT match
+    /// `com.microsoft.teams2` — new and classic Teams are separate families.
+    ///
+    /// Everything else reachable through "Other ▸" needs no list at all: that
+    /// menu enumerates whatever is making sound. The old `allowlist` existed
+    /// only to decide what the auto-trigger was allowed to start on its own, and
+    /// went away with it (D-23).
+    static let defaultQuick = [
         "com.microsoft.teams2",
         "com.microsoft.teams",
-        "com.google.Chrome",
-        "com.apple.Safari",
-        "com.tinyspeck.slackmacgap",
-        "Cisco-Systems.Spark",
-        "com.apple.FaceTime",
     ]
 }
 

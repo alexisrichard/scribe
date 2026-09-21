@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                        + "in-progress recordings, so this one will exit.")
             return
         }
-        let menuBar = MenuBarController(controller: controller)
+        let menuBar = MenuBarController(controller: controller, config: config)
         self.controller = controller
         self.menuBar = menuBar
         controller.start()
@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         // Finalize rather than lose a meeting; the controller guards the
         // not-recording case.
-        controller?.endCapture(manual: true)
+        controller?.endCapture()
     }
 
     /// ⌃⌥⌘D — stop and discard, from anywhere. The panic button.

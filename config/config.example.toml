@@ -71,27 +71,29 @@ models_dir = "~/.local/share/scribe/models"
 embedding_model = "nemo_en_titanet_small.onnx"
 
 [capture]
-# The menu bar daemon (ScribeCapture.app). Recording starts when one of these
-# apps holds the microphone (D-08) — verify bundle IDs after app updates.
-allowlist = [
-  "us.zoom.xos",
-  "com.microsoft.teams2",
-  "com.microsoft.teams",
-  "com.google.Chrome",
-  "com.apple.Safari",
-  "com.tinyspeck.slackmacgap",
-  "Cisco-Systems.Spark",
-  "com.apple.FaceTime",
-]
-# Wins over the allowlist, always. For apps that must never trigger recording.
+# The menu bar daemon (ScribeCapture.app). Recording NEVER starts on its own
+# (D-23) — you pick one of three menu items, and the mode decides what is taped:
+#
+#   Teams meeting     tap the first `quick` family that is playing audio, + mic
+#   In person meeting microphone only, no tap (a `single`-role job -> diarized)
+#   Other >           any app currently making sound, picked from a submenu
+#
+# Bundle ids behind "Teams meeting", tried in order. Both Teams ids are listed
+# because matching is exact-or-dot-prefix: `com.microsoft.teams` does NOT match
+# `com.microsoft.teams2`. Verify ids after app updates.
+quick = ["com.microsoft.teams2", "com.microsoft.teams"]
+# Apps that must never be recorded. Wins over everything, including an explicit
+# pick from "Other".
 blocklist = []
+heartbeat_s = 30        # refresh of recording.json, the worker's gate
 
 # Apps whose audio helpers do NOT share the app's bundle prefix. Chrome, Teams,
 # Slack and Electron apps use <bundle>.* and need no entry; Safari renders audio
 # in com.apple.WebKit.* (UNVERIFIED — see Specs/01).
+#
+# KEEP THIS TABLE LAST in [capture]. Bare keys after a [x.y] header belong to
+# that table, so anything added below lands in `capture.families` and is read by
+# nothing — which is how start_debounce_s/stop_debounce_s/heartbeat_s were
+# silently ignored for a month.
 [capture.families]
 "com.apple.Safari" = ["com.apple.WebKit"]
-
-start_debounce_s = 10   # sustained mic use before committing to a job
-stop_debounce_s  = 30   # sustained release before finalizing (survives AirPods switch)
-heartbeat_s      = 30   # refresh of recording.json, the worker's gate

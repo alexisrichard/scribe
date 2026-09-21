@@ -14,6 +14,7 @@ import pytest
 from scribe_pipeline.stages import _load_schema
 
 DAEMON_SOURCE = Path(__file__).resolve().parents[2] / "swift/Sources/ScribeCapture/JobWriter.swift"
+ENGINE_SOURCE = Path(__file__).resolve().parents[2] / "swift/Sources/ScribeCapture/CaptureEngine.swift"
 
 
 def daemon_meta(**overrides):
@@ -36,6 +37,18 @@ def daemon_meta(**overrides):
         "bundle_id": "us.zoom.xos",
         "trigger_app": "zoom.us",
     }
+    meta.update(overrides)
+    return meta
+
+
+def in_person_meta(**overrides):
+    """Mirrors what JobWriter.finalize builds for an "In person meeting" — one
+    mic-only track, no app, so no bundle_id and no trigger_app."""
+    meta = daemon_meta(
+        tracks=[{"file": "audio.wav", "role": "single", "sample_rate": 48000,
+                 "channels": 1, "sha256": "c" * 64}])
+    del meta["bundle_id"]
+    del meta["trigger_app"]
     meta.update(overrides)
     return meta
 
@@ -65,6 +78,60 @@ class TestDaemonMetaValidates:
         jsonschema.validate(
             daemon_meta(notes="sys track is digitally silent — system audio recording permission?"),
             _load_schema())
+
+    def test_in_person_capture_meta(self):
+        jsonschema.validate(in_person_meta(), _load_schema())
+
+    def test_recovered_in_person_capture_meta(self):
+        jsonschema.validate(
+            in_person_meta(time_source="derived-from-mtime",
+                           notes="finalized after daemon crash"),
+            _load_schema())
+
+
+class TestInPersonJobReachesDiarization:
+    """The trap this whole mode exists to avoid.
+
+    `stages.diarize` gates on `roles != ["single"]` — an exact list comparison.
+    A mic-only job labelled `role: "mic"` validates against the schema, archives
+    and publishes perfectly, and is silently never diarized: every speaker in
+    the room collapses under one label. That is precisely the broken transcript
+    an in-person recording is supposed to fix, so assert the role explicitly
+    rather than trusting that it validates.
+    """
+
+    def test_engine_labels_the_mic_only_track_single(self):
+        """Asserts the SOURCE, not a fixture. CaptureEngine.stop() builds the
+        track list; if its mic-only branch is ever changed to role "mic" the
+        job still validates and still publishes, so nothing else would catch
+        it."""
+        source = ENGINE_SOURCE.read_text()
+        match = re.search(
+            r'role:\s*"(\w+)",\s*channels:\s*micChannels\)\]\s*\n\s*:\s*\[Track', source)
+        assert match, (
+            "could not find the mic-only branch of CaptureEngine.stop()'s track "
+            "list — if it was restructured, re-point this guard rather than "
+            "deleting it")
+        assert match.group(1) == "single", (
+            f'mic-only capture must be role "single" so stages.diarize runs; '
+            f'CaptureEngine writes "{match.group(1)}", which would publish an '
+            f'unlabelled transcript with every speaker merged')
+
+    def test_engine_roles_are_all_in_the_schema_enum(self):
+        source = ENGINE_SOURCE.read_text()
+        roles = set(re.findall(r'role:\s*"(\w+)"', source))
+        allowed = set(_load_schema()["properties"]["tracks"]["items"]
+                      ["properties"]["role"]["enum"])
+        assert roles, "no track roles found in CaptureEngine.swift"
+        assert roles <= allowed, f"engine writes {roles - allowed}, schema allows {allowed}"
+
+    def test_single_track_filename_matches_the_pipeline(self):
+        """`audio.wav` is what enqueue.py writes for a single track and what
+        ARCHITECTURE.md documents; the daemon must not invent its own name."""
+        source = ENGINE_SOURCE.read_text()
+        match = re.search(r'static let singleFilename = "([\w.]+)"', source)
+        assert match, "singleFilename constant not found in CaptureEngine.swift"
+        assert match.group(1) == "audio.wav"
 
 
 class TestDaemonSourceMatchesSchema:

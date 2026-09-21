@@ -56,12 +56,16 @@ Two consequences, both implemented:
    tab during a Meet call IS captured and transcribed. There is no way around
    this while the meeting itself is a browser tab; be aware of it when a call is
    recorded, and use the panic hotkey if something private plays.
-2. **The allowlist matches families too.** It is
-   `com.google.Chrome.helper` that holds the microphone, never
-   `com.google.Chrome`, so exact-match allowlisting means **the trigger never
-   fires for any browser or Electron meeting app**. Matching is prefix-based
-   (`com.google.Chrome` matches its helpers); the blocklist uses the same rule
-   so it still wins.
+2. **Every bundle-id match is family-wide.** It is `com.google.Chrome.helper`
+   that holds the microphone and renders the audio, never `com.google.Chrome`,
+   so exact matching breaks for every browser and Electron meeting app. Matching
+   is prefix-based (`com.google.Chrome` matches its helpers); the blocklist,
+   the quick list and the "Other ▸" collapse all use the same rule.
+
+   This used to be stated about the *allowlist*, which is gone with the
+   auto-trigger (D-23). The trap it describes is not: it is why "Other ▸" must
+   collapse helpers into app families before display, and why the quick list
+   needs both Teams ids.
 
 Verified with the production `CaptureEngine`:
 `ScribeCapture --self-test com.google.Chrome 12` → mic ✓, tap ✓.
@@ -171,55 +175,52 @@ in the README exactly which ones appeared — future-you on a new Mac will need 
 
 ---
 
-## Trigger
+## Starting a recording
 
-Per D-08: **start when an allowlisted app acquires the microphone.** Not on output.
+**Superseded by D-23.** The original design auto-started when an allowlisted app acquired the
+microphone (D-08). That is removed. Recording begins only when a human picks a mode.
 
-### Detection
+### The three modes
 
-macOS 14.2+ exposes audio process objects through the Core Audio HAL. **VERIFY** all of these
-against macOS 26.5.1:
+| Menu item | Tapped | Tracks | Job role(s) |
+|---|---|---|---|
+| **Teams meeting** | first `[capture].quick` family with an audio process | mic + tap | `mic`, `sys` |
+| **In person meeting** | nothing | mic only | `single` |
+| **Other ▸** | the app the user picks | mic + tap | `mic`, `sys` |
 
-- `kAudioHardwarePropertyProcessObjectList` — enumerate audio processes
-- `kAudioProcessPropertyBundleID` — identify them
-- `kAudioProcessPropertyIsRunningInput` — the signal we care about
-- `kAudioProcessPropertyIsRunningOutput` — used to pick the tap target
+The items name *situations*, not mechanisms: choosing correctly must not require knowing what a
+process tap is. Two rules follow.
 
-Register a property listener for changes rather than polling. If listener notifications turn out
-to be unreliable, fall back to polling at ~2 s — but measure before assuming.
+**Nothing may refuse.** "In person meeting" needs only the microphone, so it always works.
+"Teams meeting" falls back to mic-only when the call has no audio process yet — clicking record
+before joining is the natural order, and the previous behaviour (`cannot start — X has no audio
+process yet`) was a dead end.
 
-### Allowlist
+**The mode is declared, never inferred.** Being connected to Teams while recording an in-person
+conversation is ordinary; no available signal distinguishes it from being *in* the Teams call.
 
-Bundle IDs, in config, user-editable. **VERIFY each — several have changed across versions:**
+### "Other ▸" is populated when it opens
 
-| App | Bundle ID (verify) |
-|---|---|
-| Zoom | `us.zoom.xos` |
-| Microsoft Teams | `com.microsoft.teams2` (new) / `com.microsoft.teams` (classic) |
-| Google Chrome | `com.google.Chrome` |
-| Safari | `com.apple.Safari` |
-| Slack | `com.tinyspeck.slackmacgap` |
-| Webex | `Cisco-Systems.Spark` |
-| FaceTime | `com.apple.FaceTime` |
+`AudioProcessCatalog.audioApps` enumerates process objects and collapses them to app families
+via the running-application list, because the HAL reports helper bundle ids
+(`com.google.Chrome.helper`, often several) and never `com.google.Chrome`. Uncollapsed, the
+menu shows three identical rows labelled with a bundle id.
 
-Also maintain a **blocklist** that wins over the allowlist, for apps that should never trigger a
-recording regardless.
+Deliberately **not** filtered by `IsRunningOutput`: a call that is silent at the instant the
+menu opens would disappear from the list, and a missing entry is a dead end whereas a spurious
+one costs a glance.
 
-### Debounce — both edges
+### Blocklist
 
-- **Start:** require ~10 s of sustained mic use before committing to a job. Kills mic tests,
-  Slack huddle previews, and "can you hear me" false starts.
-- **Stop:** require ~30 s of released mic before finalizing. Survives a mid-call device switch
-  (AirPods connecting) without splitting one meeting into three jobs.
+`[capture].blocklist` still wins over everything, including an explicit pick from "Other ▸".
+`[capture].allowlist` is gone — it only ever decided what the auto-trigger could start on its
+own.
 
-Both values belong in config.
+### What the quick list must contain
 
-### The muted-participant case — verify this early
-
-Zoom and Teams mute in software and normally hold the input device open, so a meeting where you
-never speak should still register as `IsRunningInput`. **This is an assumption and it is a silent
-failure mode** — you would only discover it by losing a meeting you sat quietly through. Test it
-deliberately: join a call, stay muted the entire time, confirm a job is produced.
+Both Teams bundle ids. `bundleID(_:belongsTo:)` matches exactly or on a dot-prefix, so
+`com.microsoft.teams` does **not** match `com.microsoft.teams2`: new and classic Teams are
+separate families.
 
 ---
 
@@ -227,9 +228,11 @@ deliberately: join a call, stay muted the entire time, confirm a job is produced
 
 ### What to tap
 
-The triggering app determines the tap target. Zoom triggers → tap Zoom's output. Chrome triggers
-→ tap Chrome's output. Unrelated system audio is never captured — this is the main thing a
-BlackHole setup gets wrong.
+The **chosen mode** determines the tap target (D-23; it used to be the triggering app).
+"Teams meeting" taps the quick-list family, "Other ▸" taps the picked app, "In person meeting"
+taps nothing at all. Unrelated system audio is never captured — this is the main thing a
+BlackHole setup gets wrong — and a mic-only capture additionally needs no Screen & System Audio
+Recording grant, because there is no tap.
 
 ### Mechanism
 
@@ -285,8 +288,11 @@ Deliberately minimal. Three requirements:
    not a subtle colour shift.
 2. **A global hotkey for stop-and-discard.** Panic button. Stops immediately and deletes the
    in-progress files without producing a job.
-3. **Manual start/stop**, for meetings the trigger misses and for in-person conversations at the
-   desk.
+3. **Three explicit start items plus stop/discard** (D-23): "Teams meeting", "In person
+   meeting", "Other ▸". Start items are hidden while recording and stop/discard hidden while
+   idle, so the menu never offers an action that would silently do nothing. The in-person item
+   is what makes a desk conversation recordable at all — it was a requirement here from the
+   start, and could not be met while every start path demanded an app to tap.
 
 Nothing else. No preferences window in v1 — config is a TOML file.
 
@@ -323,10 +329,16 @@ config) as *not recording*, so a crashed daemon cannot wedge the pipeline. Write
 
 Not "it compiles" and not "it produced a file." All of:
 
-- [ ] A real Zoom call produces a job folder with both tracks present and non-empty.
+- [ ] A real call started from **Teams meeting** produces a job folder with both tracks
+      present and non-empty.
 - [ ] The two tracks are sample-aligned — verify by clapping once and confirming the transient
       lands at the same offset in both files.
-- [ ] A meeting spent entirely muted still produces a job.
+- [ ] **In person meeting** produces a one-track job with `role: "single"` and `audio.wav`,
+      emits no "no meeting audio" warning, and comes back from the pipeline diarized
+      (`S1`/`S2` in the note, `speakers_detected` in the frontmatter).
+- [ ] **Teams meeting** clicked *before* joining the call starts immediately, mic-only, and
+      says so — the case that failed on 2026-09-21.
+- [ ] **Other ▸** lists Chrome once, not once per helper process.
 - [ ] Connecting AirPods mid-call does not split or corrupt the recording.
 - [ ] Playing Spotify during a call does not appear in `sys.wav`.
 - [ ] The panic hotkey leaves no residue in `inbox/`.

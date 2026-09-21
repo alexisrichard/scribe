@@ -12,12 +12,27 @@ import UserNotifications
 
 @MainActor
 final class MenuBarController: NSObject {
+    /// Menu item tags. Named because `render` drives visibility by tag and a
+    /// bare integer there is how a menu quietly stops matching its state.
+    private enum Tag {
+        static let startTeams = 10
+        static let startInPerson = 11
+        static let startOther = 12
+        static let stop = 13
+        static let discard = 14
+        /// Every item that only makes sense while idle.
+        static let startItems = [startTeams, startInPerson, startOther]
+    }
+
     private let statusItem: NSStatusItem
     private let controller: RecordingController
+    private let config: Config
     private var tickTimer: Timer?
+    private var otherMenu: NSMenu?
 
-    init(controller: RecordingController) {
+    init(controller: RecordingController, config: Config) {
         self.controller = controller
+        self.config = config
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
         controller.delegate = self
@@ -30,16 +45,42 @@ final class MenuBarController: NSObject {
         menu.addItem(withTitle: "scribe", action: nil, keyEquivalent: "").isEnabled = false
         menu.addItem(.separator())
 
-        let toggle = NSMenuItem(title: "Start recording",
-                                action: #selector(toggleRecording), keyEquivalent: "")
-        toggle.target = self
-        toggle.tag = 1
-        menu.addItem(toggle)
+        // Three situations, not three mechanisms. Nothing here can refuse for a
+        // reason the user would have to understand: "Teams meeting" falls back
+        // to the room if the call has no audio yet, and "In person meeting"
+        // needs nothing but the microphone.
+        let teams = NSMenuItem(title: "Teams meeting",
+                               action: #selector(startTeams), keyEquivalent: "")
+        teams.target = self
+        teams.tag = Tag.startTeams
+        menu.addItem(teams)
+
+        let inPerson = NSMenuItem(title: "In person meeting",
+                                  action: #selector(startInPerson), keyEquivalent: "")
+        inPerson.target = self
+        inPerson.tag = Tag.startInPerson
+        menu.addItem(inPerson)
+
+        let other = NSMenuItem(title: "Other", action: nil, keyEquivalent: "")
+        other.tag = Tag.startOther
+        let otherMenu = NSMenu()
+        // Populated when it opens, not at launch: the HAL's process list is a
+        // live snapshot and the menu is built exactly once.
+        otherMenu.delegate = self
+        other.submenu = otherMenu
+        self.otherMenu = otherMenu
+        menu.addItem(other)
+
+        let stop = NSMenuItem(title: "Stop and save recording",
+                              action: #selector(stopRecording), keyEquivalent: "")
+        stop.target = self
+        stop.tag = Tag.stop
+        menu.addItem(stop)
 
         let discard = NSMenuItem(title: "Discard recording",
                                  action: #selector(discardRecording), keyEquivalent: "")
         discard.target = self
-        discard.tag = 2
+        discard.tag = Tag.discard
         menu.addItem(discard)
 
         menu.addItem(.separator())
@@ -100,8 +141,12 @@ final class MenuBarController: NSObject {
         }
 
         if let menu = statusItem.menu {
-            menu.item(withTag: 1)?.title = isRecording ? "Stop and save recording" : "Start recording"
-            menu.item(withTag: 2)?.isHidden = !isRecording
+            // Start items and stop/discard are mutually exclusive: offering
+            // "Teams meeting" mid-recording invites a click that silently does
+            // nothing (beginCapture guards on isRunning).
+            for tag in Tag.startItems { menu.item(withTag: tag)?.isHidden = isRecording }
+            menu.item(withTag: Tag.stop)?.isHidden = !isRecording
+            menu.item(withTag: Tag.discard)?.isHidden = !isRecording
         }
     }
 
@@ -120,12 +165,21 @@ final class MenuBarController: NSObject {
 
     // MARK: - Actions
 
-    @objc private func toggleRecording() {
-        if controller.isRecording {
-            controller.endCapture(manual: true)
-        } else {
-            controller.manualStart()
-        }
+    @objc private func startTeams() {
+        controller.startTeams()
+    }
+
+    @objc private func startInPerson() {
+        controller.startInPerson()
+    }
+
+    @objc private func startOtherApp(_ sender: NSMenuItem) {
+        guard let app = sender.representedObject as? AudioApp else { return }
+        controller.startApp(app.process)
+    }
+
+    @objc private func stopRecording() {
+        controller.endCapture()
     }
 
     @objc private func discardRecording() {
@@ -165,9 +219,35 @@ final class MenuBarController: NSObject {
     @objc private func quit() {
         if controller.isRecording {
             // Never lose a meeting to a quit: finalize rather than drop.
-            controller.endCapture(manual: true)
+            controller.endCapture()
         }
         NSApp.terminate(nil)
+    }
+}
+
+extension MenuBarController: NSMenuDelegate {
+    /// Rebuilds "Other ▸" each time it opens. AppKit calls this only for the
+    /// submenu about to display, so the HAL enumeration costs nothing until the
+    /// user actually looks — and what they see is never a stale snapshot from
+    /// whenever the app happened to launch.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === otherMenu else { return }
+        menu.removeAllItems()
+
+        let apps = AudioProcessCatalog.audioApps(config: config)
+        guard !apps.isEmpty else {
+            let empty = NSMenuItem(title: "Nothing is playing audio", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            menu.addItem(empty)
+            return
+        }
+        for app in apps {
+            let item = NSMenuItem(title: app.displayName,
+                                  action: #selector(startOtherApp(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = app
+            menu.addItem(item)
+        }
     }
 }
 
