@@ -102,6 +102,14 @@ if let index = CommandLine.arguments.firstIndex(of: "--self-test") {
     SelfTest.run(bundleID: bundleID, seconds: seconds)
 }
 
+// --self-test-in-person [seconds]: the same measured check for the mic-only
+// path, which has no app to point --self-test at.
+if let index = CommandLine.arguments.firstIndex(of: "--self-test-in-person") {
+    let seconds = index + 1 < CommandLine.arguments.count
+        ? Double(CommandLine.arguments[index + 1]) ?? 12 : 12
+    SelfTest.runInPerson(seconds: seconds)
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

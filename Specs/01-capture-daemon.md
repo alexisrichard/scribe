@@ -325,6 +325,22 @@ config) as *not recording*, so a crashed daemon cannot wedge the pipeline. Write
 
 ---
 
+### Verifying the mic-only path without a meeting
+
+```
+open -a ScribeCapture --args --self-test-in-person 10
+```
+
+Reports into `~/.local/state/scribe/capture.log`: the input layout, the measured
+peak, and — the part that matters — `roles=["single"]`. Must be run via `open -a`
+so it is judged under the bundle's own TCC grants (D-16); running the binary from
+a shell measures Terminal's permissions instead and can pass while the daemon fails.
+
+Confirmed on macOS 26.6, 2026-09-21: `mic-only input layout: [1]`, `mic peak 0.1283`,
+`["audio.wav"] roles=["single"] mic carries audio`.
+
+---
+
 ## Definition of done
 
 Not "it compiles" and not "it produced a file." All of:
