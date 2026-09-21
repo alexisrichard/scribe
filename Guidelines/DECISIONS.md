@@ -469,6 +469,45 @@ by hand after every `uv sync` that reinstalls sherpa-onnx, because `uv sync` alo
 `import sherpa_onnx` broken. Preloading onnxruntime's dylib doesn't help: its install name
 (`libonnxruntime.1.dylib`) isn't the one sherpa requests.
 
+### D-22 — The capture daemon starts at login via `SMAppService`, never a LaunchAgent (2026-09-10)
+
+A meeting can start at any time and a capture daemon that isn't running captures nothing, so
+`ScribeCapture.app` registers itself as a login item the first time an installed copy runs.
+
+**Why not a LaunchAgent**, which is how the worker is started and would have been the obvious
+symmetry: TCC grants "screen & system audio recording" against the **responsible process**
+(Specs/01, D-16). A LaunchAgent that exec's `Contents/MacOS/ScribeCapture` makes launchd the
+responsible process — precisely the shape that produced a successfully-started tap delivering
+digital silence, with no error anywhere, during the Phase 2 spike. `SMAppService.mainApp`
+launches the `.app` the way a double-click does, so the app stays its own responsible process
+and keeps its grants. The worker's only TCC surface is the `scribe-cal` calendar fallback in
+`enrich`, whose denial degrades to an untitled note rather than to silent data loss — which is
+why launchd responsibility is tolerable there and not here.
+
+**Verified 2026-09-10** on macOS 26.5.1 by `sfltool dumpbtm`, which shows the entry as
+`Name: ScribeCapture`, `Type: app (0x2)`, `Disposition: [enabled, allowed, notified] (0xb)`,
+Team Identifier 9NGD4CN7PL, `URL: file:///Applications/ScribeCapture.app/`. That is the
+System Settings → Login Items record itself, and it is the **only** command here that proves
+anything — see the warning in Specs/01 about two checks that look like evidence and are not.
+
+**Still unverified: an actual reboot.** That the app returns after a real login *and still
+captures non-silent system audio* cannot be shown without one; `SMAppService` services are not
+kickstartable, so the login path cannot be simulated. Registration is proven, the grant
+surviving it is not.
+
+**Registration is one-shot**, gated on a marker at `~/.local/state/scribe/login-item.registered`
+(which records the bundle path and timestamp, so `cat` says what was decided and about which
+copy). Turning it off — in the menu or in System Settings — must survive the next launch; a
+daemon that silently re-enables its own autostart is exactly the pattern people rightly hate.
+So the menu's own opt-out writes the marker too, rather than relying on the automatic path
+having written it first. The state is visible and reversible from the menu ("Start at login"),
+per the consent posture: nothing scribe does to the machine should be invisible.
+
+Registration is refused — on the automatic path **and** from the menu — unless the bundle is
+under `/Applications`, since registration records the running bundle's path and would otherwise
+pin the login item to `swift/.build/release`, which the next `build-app.sh` deletes.
+
+
 ---
 
 ### D-23 — Recording starts only when a human picks a mode; the auto-trigger is removed (2026-09-21)

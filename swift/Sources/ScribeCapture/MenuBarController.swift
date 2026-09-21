@@ -94,13 +94,48 @@ final class MenuBarController: NSObject {
                                      action: #selector(openPermissions), keyEquivalent: "")
         permissions.target = self
         menu.addItem(permissions)
+        let login = NSMenuItem(title: "Start at login",
+                               action: #selector(toggleLoginItem), keyEquivalent: "")
+        login.target = self
+        login.tag = 3
+        menu.addItem(login)
 
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit scribe", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
 
+        menu.delegate = self
         statusItem.menu = menu
+        refreshLoginItem()
+    }
+
+    /// One status read, then branch. Reading `SMAppService.status` is a synchronous
+    /// round trip to backgroundtaskmanagementd on the main thread, and two reads can
+    /// disagree — which on the consent surface would mean showing the user a lie.
+    private func refreshLoginItem() {
+        guard let item = statusItem.menu?.item(withTag: 3) else { return }
+        switch LoginItem.state {
+        case .enabled:
+            item.title = "Start at login"
+            item.state = .on
+            item.toolTip = nil
+        case .blocked:
+            // Registered but switched off in System Settings. Flattening that into an
+            // unchecked box would misreport it as "scribe is not set to start" when the
+            // truth is "scribe is set to start and the system is refusing".
+            item.title = "Start at login (blocked in System Settings)"
+            item.state = .mixed
+            item.toolTip = "Allow scribe in System Settings → General → Login Items & Extensions"
+        case .disabled:
+            item.title = "Start at login"
+            item.state = .off
+            item.toolTip = nil
+        case .missingBundle:
+            item.title = "Start at login (reinstall needed)"
+            item.state = .off
+            item.toolTip = "The registered copy of scribe is gone — reinstall to /Applications"
+        }
     }
 
     private func render(isRecording: Bool, since: Date?) {
@@ -198,6 +233,50 @@ final class MenuBarController: NSObject {
         }
     }
 
+    /// Launch scribe at login so the menu bar indicator — and the meeting
+    /// trigger behind it — is present without anyone remembering to start it.
+    @objc private func toggleLoginItem() {
+        defer { refreshLoginItem() }
+
+        if LoginItem.state == .enabled {
+            LoginItem.disable()
+            // Record the opt-out even though the automatic path may never have run:
+            // otherwise the next launch sees no marker and turns autostart back on.
+            if let config = try? Config.load() {
+                LoginItem.markSettled(stateDir: config.stateDir, note: "disabled from the menu")
+            }
+            return
+        }
+
+        // Same guard as the automatic path: registration records the running bundle's
+        // path, so enabling this from a build-directory copy would pin the login item to
+        // a bundle that the next build deletes.
+        guard LoginItem.isInstalledCopy else {
+            Notifications.post(title: "scribe",
+                               body: "Install scribe to /Applications before enabling "
+                                   + "start-at-login (scripts/build-app.sh --install).")
+            return
+        }
+
+        let registered = LoginItem.enable()
+        // register() reports success even when the user has switched the app off in
+        // System Settings; only the status afterwards tells the truth.
+        if LoginItem.state == .blocked {
+            Notifications.post(title: "scribe",
+                               body: "Allow scribe in System Settings → General → "
+                                   + "Login Items & Extensions to start it automatically.")
+            LoginItem.openSystemSettings()
+        } else if !registered {
+            // Otherwise the click does nothing, the checkmark stays off, and the only
+            // trace is a log line the user has no reason to open.
+            Notifications.post(title: "scribe",
+                               body: "Could not enable start-at-login — see the log "
+                                   + "(menu: Open log…).")
+        } else if let config = try? Config.load() {
+            LoginItem.markSettled(stateDir: config.stateDir, note: "enabled from the menu")
+        }
+    }
+
     /// System audio capture fails silently when unauthorized, so make the
     /// settings pane one click away.
     @objc private func openPermissions() {
@@ -248,6 +327,19 @@ extension MenuBarController: NSMenuDelegate {
             item.representedObject = app
             menu.addItem(item)
         }
+    }
+
+    /// Refreshes the login-item checkmark when the TOP menu opens.
+    ///
+    /// Scoped deliberately: `SMAppService.status` is a synchronous round trip to
+    /// backgroundtaskmanagementd on the main thread (see refreshLoginItem), and
+    /// opening the "Other" submenu has nothing to do with the login item. The
+    /// two delegate methods coexist because they answer different questions —
+    /// menuNeedsUpdate rebuilds a submenu's contents, menuWillOpen refreshes a
+    /// checkmark on the menu that owns it.
+    func menuWillOpen(_ menu: NSMenu) {
+        guard menu !== otherMenu else { return }
+        refreshLoginItem()
     }
 }
 
