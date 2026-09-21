@@ -1,6 +1,7 @@
 """Config loading and schema-copy parity with Specs/."""
 
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,36 @@ class TestConfig:
         monkeypatch.setenv("SCRIBE_CONFIG", str(broken))
         with pytest.raises(ConfigError, match=r"\[paths\]\.archive"):
             config_mod.load()
+
+    def test_capture_knobs_are_not_swallowed_by_a_subtable(self):
+        """`[capture]` scalars must sit ABOVE `[capture.families]`.
+
+        TOML binds a key to the nearest table header above it. These three
+        knobs were written after the `[capture.families]` header (913c59e), so
+        they parsed as `capture.families.*`, the daemon's `capture` lookup
+        missed, and it fell back to defaults that happened to equal the
+        commented values — any edit to them was silently ignored.
+        """
+        repo_root = Path(__file__).resolve().parents[2]
+        example = repo_root / "config" / "config.example.toml"
+        raw = tomllib.loads(example.read_text())
+        capture = raw["capture"]
+
+        for key in ("start_debounce_s", "stop_debounce_s", "heartbeat_s"):
+            assert key in capture, f"[capture].{key} is missing or landed in a subtable"
+            value = capture[key]
+            assert not isinstance(value, bool) and isinstance(value, (int, float))
+
+        # Every [capture.families] entry is a list of bundle-id prefixes.
+        # Anything scalar in there is a [capture] key that drifted below the header.
+        families = capture["families"]
+        assert "com.apple.Safari" in families, "the Safari alias is the table's only entry"
+        for app, aliases in families.items():
+            assert isinstance(aliases, list), (
+                f"[capture.families].{app} is {type(aliases).__name__}, not a list — "
+                "a [capture] key probably drifted below the [capture.families] header"
+            )
+            assert all(isinstance(alias, str) for alias in aliases)
 
     def test_unmapped_locale_raises(self, cfg):
         with pytest.raises(ConfigError, match="no locale mapping"):

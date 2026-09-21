@@ -20,6 +20,7 @@ enum SelfTest {
             exit(1)
         }
         Log.fileURL = config.log
+        for warning in config.warnings { Log.warn(warning) }
 
         // Never run a second capture on top of a live meeting.
         if let state = try? Data(contentsOf: config.recordingState),
@@ -29,8 +30,11 @@ enum SelfTest {
             exit(6)
         }
 
+        let aliases = config.families[bundleID] ?? []
+        print("self-test: aliases for \(bundleID): \(aliases.isEmpty ? "none" : aliases.joined(separator: ", "))"
+              + " (\(config.fromConfig.contains("families") ? "config" : "built-in default"))")
         let family = CoreAudioHelpers.processObjects(
-            inFamily: bundleID, aliases: config.families[bundleID] ?? [])
+            inFamily: bundleID, aliases: aliases)
         print("self-test: \(bundleID) -> \(family.count) audio process object(s)")
         for object in family {
             var pid: pid_t = 0

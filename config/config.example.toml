@@ -65,12 +65,16 @@ allowlist = [
 # Wins over the allowlist, always. For apps that must never trigger recording.
 blocklist = []
 
+start_debounce_s = 10   # sustained mic use before committing to a job
+stop_debounce_s  = 30   # sustained release before finalizing (survives AirPods switch)
+heartbeat_s      = 30   # refresh of recording.json, the worker's gate
+
+# ⚠ [capture.families] is a SUBTABLE — it must stay LAST in [capture].
+#   TOML binds a key to the nearest table header above it, so any new [capture]
+#   setting added below this line becomes capture.families.<key>, and the daemon
+#   silently uses its built-in default instead. Add new [capture] keys ABOVE.
 # Apps whose audio helpers do NOT share the app's bundle prefix. Chrome, Teams,
 # Slack and Electron apps use <bundle>.* and need no entry; Safari renders audio
 # in com.apple.WebKit.* (UNVERIFIED — see Specs/01).
 [capture.families]
 "com.apple.Safari" = ["com.apple.WebKit"]
-
-start_debounce_s = 10   # sustained mic use before committing to a job
-stop_debounce_s  = 30   # sustained release before finalizing (survives AirPods switch)
-heartbeat_s      = 30   # refresh of recording.json, the worker's gate

@@ -24,6 +24,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.createDirectory(at: config.stateDir, withIntermediateDirectories: true)
         Log.fileURL = config.log
         Log.info("scribe capture starting (jobs root: \(config.jobsRoot.path))")
+        // Effective values AND where each came from. The defaults mirror the
+        // shipped example config, so a knob that failed to parse reads back as
+        // the value you meant — "(default)" is the only tell.
+        func source(_ key: String) -> String {
+            config.fromConfig.contains(key) ? "config" : "default"
+        }
+        Log.info(String(format: "config: start_debounce %gs (%@), stop_debounce %gs (%@), "
+                              + "heartbeat %gs (%@), allowlist %d apps (%@)",
+                        config.startDebounceS, source("start_debounce_s"),
+                        config.stopDebounceS, source("stop_debounce_s"),
+                        config.heartbeatS, source("heartbeat_s"),
+                        config.allowlist.count, source("allowlist")))
+        for warning in config.warnings { Log.warn(warning) }
 
         Notifications.requestAuthorization()
 
