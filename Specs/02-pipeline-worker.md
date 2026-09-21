@@ -114,7 +114,8 @@ for old and new jobs alike.
 ### 3b. diarize (D-20, D-21)
 Single-track jobs only (dual-track roles are ground truth). Reads `transcript-single.json`,
 splits it into the same sentences merge will emit, embeds each sentence with the config-pinned
-sherpa-onnx speaker model (titanet; windows under 0.6 s are widened), and runs cosine k-means
+sherpa-onnx speaker model (titanet; windows under 0.6 s are widened forward, except empty
+spans, which are skipped rather than widened into whoever speaks next), and runs cosine k-means
 with k = `num_speakers`, deterministically seeded. Writes one turn per sentence to
 `work/diarization.json`. Neutral `S1`/`S2` labels in first-appearance order; treatment maps
 them to people. No pyannote segmentation: its overlapping long turns mislabelled a whole

@@ -370,8 +370,10 @@ fails). Nothing catches an omission.
   clock; a fixture from real `--vad` output pins it. Re-verify on every whisper.cpp upgrade.
 - **Word timestamps are coarser than SpeechAnalyzer's.** whisper stamps several
   tokens at a segment's start with zero duration, where Apple gave clean per-word bounds.
-  Sentence splitting and the merge order are unaffected (they use first-start/last-end), but D-15's
-  future jump-to-audio would be less precise. whisper.cpp's `-dtw` flag ran without error and left
+  Sentence splitting and the merge order are unaffected (they use first-start/last-end) **except
+  for a one-word sentence, whose single zero-duration token makes the whole span empty**
+  (found 2026-09-21; that is one of the two producers the diarization guard below exists for).
+  D-15's future jump-to-audio would be less precise. whisper.cpp's `-dtw` flag ran without error and left
   `t_dtw` at -1 — no measurable gain — so no config knob was shipped for it. **VERIFY** on a newer
   whisper.cpp before assuming this is permanent.
 - **A narrow exception to D-05's verbatim rule: four known Whisper subtitle-boilerplate lines
@@ -432,7 +434,18 @@ short embeddings are outliers. With those rows excluded from the fit, the same p
 still scored 99.4 %. On the archived meetings the exclusion is neutral (dzydur, qojk8h). On
 vw0c11 it moved 11 lines, against labels already known to be imperfect. Short windows are
 widened forward to 0.6 s. Centring them instead measured no better on dzydur and much worse
-on the interview.
+on the interview. **Amended 2026-09-21:** *empty* spans (`end <= start`) are skipped, not
+widened. Widening assumes a short span is a short utterance, which holds for SpeechAnalyzer
+but not for whisper, which produces empty spans two ways: a zero-duration token at a segment's
+start (see the word-timing note above) is a whole sentence whenever that sentence is one word
+— "Oui." — and `engines._shift_into_segment` clamps words into their segment, collapsing
+trailing words to `(seg_end, seg_end)` if a segment's token clock outruns its file-time width.
+The first needs no clamp and happens on today's engine; the second is what a whisper.cpp
+upgrade moving the token time-base would trigger. Widening either forward by 0.6 s embeds the
+audio *after* the sentence, plausibly the next speaker, and labels the line from their voice.
+Neither has been observed on a real meeting (0 empty spans in 1218 whisper segments), so this
+is a guard, not a fix for a measured miss; `run_diarization` now logs the count it skipped,
+since fail-open means the only other symptom is quietly fewer labels.
 
 **Non-regression:** run through the real stages on the two meetings D-20 validated, the new
 labels agree with the archived ones on 97.9 % (fr, 54 min) and 97.1 % (en, 58 min) of speech
