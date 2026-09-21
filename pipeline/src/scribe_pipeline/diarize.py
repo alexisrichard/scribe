@@ -39,7 +39,8 @@ def run_diarization(cfg: Config, audio: Path, spans: list[tuple[float, float]],
                     num_speakers: int) -> list[dict]:
     """Label each (start, end) span. Returns turns aligned 1:1 with the spans
     that could be embedded: [{"start", "end", "speaker": "S1"}, ...]. Spans
-    with no audio behind them are omitted and stay unlabelled downstream."""
+    with no audio behind them — past the end of the file, or empty — are
+    omitted and stay unlabelled downstream."""
     import numpy as np
     import sherpa_onnx
 
@@ -64,6 +65,17 @@ def run_diarization(cfg: Config, audio: Path, spans: list[tuple[float, float]],
     kept: list[tuple[float, float]] = []
     embeddings = []
     for start, end in spans:
+        if end <= start:
+            # A sentence whose words all carry one stamp. Two producers, both
+            # whisper-only: a zero-duration token, which whisper emits at a
+            # segment's start (D-21) and which is a whole sentence whenever
+            # that sentence is one word ("Oui."); and trailing words that
+            # `engines._shift_into_segment` clamped to (seg_end, seg_end).
+            # Widening forward would embed the 0.6 s AFTER the sentence —
+            # plausibly the next speaker. The widening below was justified on
+            # SpeechAnalyzer spans, where a short span is a real short
+            # utterance; an empty span is no utterance at all.
+            continue
         window_end = max(end, start + MIN_WINDOW_S)
         window = samples[int(start * SAMPLE_RATE):int(window_end * SAMPLE_RATE)]
         stream = extractor.create_stream()
@@ -76,6 +88,12 @@ def run_diarization(cfg: Config, audio: Path, spans: list[tuple[float, float]],
             continue
         kept.append((start, end))
         embeddings.append(embedding)
+    if len(kept) < len(spans):
+        # The only signal that this fired. A whisper.cpp upgrade moving the
+        # token time-base again shows up here as quietly fewer labels, never
+        # as a failure — diarization is fail-open by design (D-20).
+        log.info("diarization embedded %d of %d spans; the rest were empty, past "
+                 "the audio, or gave no usable embedding", len(kept), len(spans))
     if not kept:
         return []
 
@@ -141,7 +159,9 @@ def label_segments(segments: list[dict], turns: list[dict]) -> int:
         best_label, best_score = None, 0.0
         for turn in turns:
             if (segment["start"], segment["end"]) == (turn["start"], turn["end"]):
-                best_label = turn["speaker"]  # exact span: covers zero-length sentences too
+                # The normal case (one turn per sentence), and the only way a
+                # zero-length turn from a pre-guard run can still match.
+                best_label = turn["speaker"]
                 break
             overlap = min(segment["end"], turn["end"]) - max(segment["start"], turn["start"])
             if overlap <= 0:

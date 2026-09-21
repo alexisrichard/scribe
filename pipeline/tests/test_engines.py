@@ -116,6 +116,30 @@ def test_no_word_precedes_its_segment_or_runs_backwards():
             assert sentence["end"] <= segment["end"] + 1e-9
 
 
+def test_a_zero_duration_token_makes_an_empty_sentence_span():
+    """The live producer behind diarize's empty-span guard — no clamp involved.
+
+    whisper stamps tokens at a segment's start with zero duration (D-21). When
+    such a token is a whole sentence, which in French takes one word ("Oui."),
+    `_split_sentences` emits a span with start == end. diarize would widen that
+    forward by MIN_WINDOW_S into whoever speaks next and label the line from
+    their voice, so it skips it instead. Unobserved on real meetings, but this
+    reaches it on today's engine rather than a hypothetical upgrade.
+    """
+    raw = {"transcription": [whisper_segment(
+        " Oui. On y va.", 10000,
+        [(" Oui.", 0, 0, 0.9), (" On", 0, 300, 0.9), (" y", 300, 500, 0.9),
+         (" va.", 500, 900, 0.9)],
+    )]}
+    segment = engines._from_whisper_json(raw, engine="e", locale="fr-FR",
+                                         audio_duration_s=20, elapsed_s=1)["segments"][0]
+    spans = [(s["start"], s["end"]) for s in stages._split_sentences(segment)]
+    # Every word is inside the segment, so the clamp never fires here.
+    assert all(segment["start"] <= w["start"] <= w["end"] < segment["end"]
+               for w in segment["words"])
+    assert spans == [(10.0, 10.0), pytest.approx((10.0, 10.9))]
+
+
 def test_shift_is_a_noop_if_whisper_ever_fixes_token_offsets():
     """Forward-compatibility: if upstream starts remapping tokens too, the shift
     goes to ~0 rather than corrupting correct stamps."""
@@ -154,6 +178,52 @@ def test_sentence_split_consumes_whisper_words():
                                          audio_duration_s=10, elapsed_s=1)["segments"][0]
     sentences = stages._split_sentences(segment)
     assert [s["text"] for s in sentences] == ["Bonjour Marie.", "Ça va"]
+
+
+def test_whisper_word_clock_decides_which_audio_diarization_embeds(cfg: Config, monkeypatch):
+    """The seam the D-21 merge created, which neither test file crossed.
+
+    `_shift_into_segment` no longer only fixes what the note displays. diarize
+    derives its spans from word stamps via `_split_sentences`, and
+    `run_diarization` slices the waveform at exactly those spans — so the token
+    time-base now selects *which audio gets embedded for speaker identity*.
+
+    On this fixture the corrected spans sit at 40 s and 46 s. Believing the raw
+    token clock would send the embedder to 0.06 s and 6.08 s, inside the 40 s
+    of silence the VAD removed. The transcript text would be byte-identical and
+    every speaker label drawn from the wrong audio, with nothing failing.
+    """
+    raw = json.loads((Path(__file__).parent / "fixtures" / "whisper-vad-offset.json").read_text())
+    # Read before the adapter consumes `raw`: this pins that the fixture still
+    # carries the offset, so a swap for clean output cannot quietly defang the
+    # assertions below.
+    token_clock = [item["tokens"][0]["offsets"]["from"] / 1000.0
+                   for item in raw["transcription"]]
+    assert token_clock == [0.06, 6.08], "fixture no longer exercises the offset"
+
+    transcript = engines._from_whisper_json(
+        raw, engine="whisper.cpp/ggml-large-v3-turbo", locale="fr-FR",
+        audio_duration_s=80.0, elapsed_s=1.0)
+
+    job = make_job(cfg, meta_overrides={
+        "source": "usb", "num_speakers": 2,
+        "tracks": [{"file": "mic.wav", "role": "single"}]})
+    job.work.mkdir(parents=True, exist_ok=True)
+    (job.work / "transcript-single.json").write_text(json.dumps(transcript))
+
+    seen = {}
+
+    def fake_engine(cfg, audio, spans, num_speakers):
+        seen["spans"] = spans
+        return [{"start": a, "end": b, "speaker": "S1"} for a, b in spans]
+
+    monkeypatch.setattr("scribe_pipeline.diarize.run_diarization", fake_engine)
+    assert stages.diarize(cfg, job)["turns"] == 2
+
+    # Both ends matter: the starts survive an unshifted clock (they are the
+    # segment offsets, already file time in the JSON) but the ends do not, so
+    # this is what fails if the shift is ever dropped while the clamp stays.
+    assert seen["spans"] == [pytest.approx((40.03, 40.65)), pytest.approx((46.40, 47.81))]
 
 
 def test_known_subtitle_boilerplate_is_dropped():
@@ -328,6 +398,18 @@ def test_check_runs_for_jobs_whose_transcribe_already_completed():
     names = [name for name, _ in stages.PIPELINE]
     assert names.index("check") == names.index("transcribe") + 1
     assert names.index("check") < names.index("render")
+
+
+def test_diarize_sits_between_check_and_merge():
+    """diarize reads `transcript-<role>.json` and writes the `diarization.json`
+    merge applies (D-21) — a data dependency on both sides, held only by this
+    list. Before transcribe it finds no transcript; after merge, merged.json is
+    written with no turns in existence and the note publishes unlabelled."""
+    names = [name for name, _ in stages.PIPELINE]
+    assert names.index("transcribe") < names.index("diarize") < names.index("merge")
+    # Not a data dependency, a cost one: no point embedding a transcript that
+    # the repetition tripwire is about to send to failed/.
+    assert names.index("check") < names.index("diarize")
 
 
 def test_check_passes_a_clean_transcript(cfg: Config):

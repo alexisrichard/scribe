@@ -280,6 +280,24 @@ class TestRunDiarization:
         assert [t["speaker"] for t in turns] == ["S1", "S2", "S2", "S1"]
         assert windows[1] == (3.0, 3.6)  # the 0.2 s sentence was embedded over 0.6 s
 
+    def test_empty_span_is_never_embedded(self, cfg, monkeypatch):
+        """An empty span is widened into the NEXT speaker's audio, so it must
+        not be embedded at all. whisper produces one two ways — a zero-duration
+        token that is a whole sentence, and words the clamp collapsed onto
+        `seg_end`; see the guard's comment and
+        `test_engines.test_a_zero_duration_token_makes_an_empty_sentence_span`
+        for the live producer. Unmeasured on real meetings (0 of 1218 segments),
+        because the forward widening was justified on SpeechAnalyzer spans
+        (D-21), where a short span is a real short utterance."""
+        run, windows = self.fake_engine(
+            cfg, monkeypatch, seconds=10.0, embed=lambda t: [1.0, t, 0.0])
+        turns = run(cfg, cfg.state_dir / "a.wav", [(0.0, 1.0), (4.0, 4.0), (5.0, 6.0)], 2)
+        assert windows == [(0.0, 1.0), (5.0, 6.0)]  # not (4.0, 4.6)
+        assert [(t["start"], t["end"]) for t in turns] == [(0.0, 1.0), (5.0, 6.0)]
+        # Dropping a row renumbers the survivors (labels are first-appearance
+        # order, D-21), so the skip is not inert on a job that has one.
+        assert [t["speaker"] for t in turns] == ["S1", "S2"]
+
     def test_non_finite_embedding_is_dropped(self, cfg, monkeypatch):
         run, _ = self.fake_engine(
             cfg, monkeypatch, seconds=10.0,
