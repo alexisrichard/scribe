@@ -212,6 +212,30 @@ final class RecordingController {
             notify("scribe: no microphone audio", "Check Microphone permission for scribe.")
         }
 
+        // Overload is the mirror image of silence, and until now only silence
+        // was detected. The HAL does not clamp: once a VoIP app opens the shared
+        // input device macOS applies voice processing to it, and the boosted
+        // samples reach us well above 1.0. They are fine in float and clip hard
+        // when written as Int16 (the format is deliberate — see D-14 and the
+        // float32/RIFF note in CaptureEngine). Nothing the user can fix in
+        // System Settings, so say what happened rather than leaving a quietly
+        // distorted archive.
+        for (label, peak) in [("mic", result.micPeak), ("sys", result.sysPeak)]
+        where peak > 1.0 {
+            let note = String(format: "%@ track overloaded — peak %.2f (%.1f dB over full "
+                                    + "scale); samples above 1.0 are clipped by the Int16 "
+                                    + "write. Another app's automatic gain control on the "
+                                    + "shared input is the usual cause.",
+                              label, peak, 20 * log10(peak))
+            notes.append(note)
+            Log.warn("\(label) peak \(peak) exceeds full scale — track is clipped")
+        }
+        if result.micPeak > 1.0 || result.sysPeak > 1.0 {
+            notify("scribe: recording was too loud",
+                   "A track clipped. The transcript is usually still fine — see the note "
+                 + "in the job for the measured peak.")
+        }
+
         do {
             try JobWriter.finalize(config: config, staging: staging, jobID: jobID,
                                    result: result, bundleID: bundleID,
@@ -322,10 +346,14 @@ final class RecordingController {
                        url: sysURL, role: "sys",
                        channels: Int((try? AVAudioFile(forReading: sysURL))?
                            .fileFormat.channelCount ?? 2))]
+            // Peaks are 0 for a recovered job: the sink that measured them died
+            // with the daemon. Reporting 0 says "not measured" and keeps the
+            // overload check quiet, rather than inventing a level.
             let result = CaptureEngine.Result(
                 tracks: tracks,
                 startedAt: started, endedAt: modified, duration: duration,
-                sampleRate: recoveredRate, micSilent: false, sysSilent: false,
+                sampleRate: recoveredRate, micSilent: false,
+                micPeak: 0, sysPeak: 0, sysSilent: false,
                 writeError: nil)
             do {
                 try JobWriter.finalize(config: config, staging: entry, jobID: jobID,

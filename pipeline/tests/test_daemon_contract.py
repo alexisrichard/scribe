@@ -79,6 +79,17 @@ class TestDaemonMetaValidates:
             daemon_meta(notes="sys track is digitally silent — system audio recording permission?"),
             _load_schema())
 
+    def test_overload_note(self):
+        """Measured on a real Teams call 2026-09-22: mic peak 23.2, 10,399
+        samples clipped by the Int16 write. The daemon detected silence but was
+        blind to the opposite failure, so the archive was quietly distorted."""
+        jsonschema.validate(
+            daemon_meta(notes="mic track overloaded — peak 23.22 (27.3 dB over full scale); "
+                              "samples above 1.0 are clipped by the Int16 write. Another "
+                              "app's automatic gain control on the shared input is the "
+                              "usual cause."),
+            _load_schema())
+
     def test_in_person_capture_meta(self):
         jsonschema.validate(in_person_meta(), _load_schema())
 

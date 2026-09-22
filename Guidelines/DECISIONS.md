@@ -556,3 +556,39 @@ record before joining, which is the natural order — it starts mic-only and say
 late-attach (upgrading to dual-track when Teams appears) would require rebuilding the aggregate
 device mid-recording, which is the unbuilt "device change mid-recording" gap; it is not
 attempted here.
+
+---
+
+### D-24 — The daemon measures overload as well as silence (2026-09-22)
+
+**What:** `CaptureEngine.Result` carries the measured peak of each track, and `endCapture`
+writes a note into `meta.notes` and notifies when a peak exceeds 1.0.
+
+**Why — measured on a real Teams call, 2026-09-22** (job `2026-09-22T075933Z-0ujsip`):
+
+| capture | peak | samples at full scale |
+|---|---|---|
+| 2026-09-21 dual-track, no call holding the mic | −2.50 dB | 1 |
+| 2026-09-21 in-person, raw input device | −5.64 dB | 1 |
+| **2026-09-22, Teams in a live call** | **0.00 dB (float peak 23.2)** | **10,399** |
+
+The distinguishing factor is not the aggregate device — the first row used one too. It is that
+Teams held the microphone (`IsRunningInput = 1` on `com.microsoft.teams2.modulehost`). macOS
+applies voice processing to a shared input stream once a VoIP client opens it, and the boosted
+samples reach every reader of that device. Alexis's input slider was untouched, and no analog
+path produces 23× full scale.
+
+**The source is not clipped — we clip it.** Those samples are valid in float; the damage is
+done by the Int16 write, and Int16 stays (float32 costs ~2 GB/meeting-hour and RIFF's 32-bit
+size field wraps at ~3.1 h — review M6). So the daemon cannot prevent this, and the user cannot
+fix it in System Settings. What it can do is stop being silent about it.
+
+**The asymmetry this closes:** a tap without permission returns zeros and no error, so the
+daemon has measured digital silence since the spike. Overload is the mirror image — equally
+invisible, equally destructive to a transcript — and nothing looked for it. Both failure modes
+are now measured, and both land in `meta.notes` where the job keeps them.
+
+**Not addressed here:** whether the clipping is recoverable. It is not, for an already-written
+job. A future engine could apply a fixed pad on detecting float > 1.0, at the cost of a level
+change mid-file.
+

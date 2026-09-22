@@ -368,6 +368,13 @@ final class CaptureEngine {
         let duration: TimeInterval
         let sampleRate: Double
         let micSilent: Bool
+        /// Highest absolute sample seen on each track, in float scale where 1.0
+        /// is full scale. The HAL does NOT clamp to 1.0 — macOS applies voice
+        /// processing to a shared input stream once a VoIP app opens it, and the
+        /// boosted samples reach every reader of that device. Anything above 1.0
+        /// is clipped when we write Int16, so the number is worth keeping.
+        let micPeak: Float
+        let sysPeak: Float
         /// Only meaningful when a tap was recorded; always false for mic-only,
         /// so an in-person meeting cannot trip the "no meeting audio" alarm.
         let sysSilent: Bool
@@ -408,6 +415,8 @@ final class CaptureEngine {
             // Digital silence, not "quiet": all-zero samples mean the tap or mic
             // was never actually permitted (spike: TCC fails silently).
             micSilent: sink.micPeak == 0,
+            micPeak: sink.micPeak,
+            sysPeak: wasMicOnly ? 0 : sink.sysPeak,
             sysSilent: !wasMicOnly && sink.sysPeak == 0,
             writeError: sink.writeError
         )
