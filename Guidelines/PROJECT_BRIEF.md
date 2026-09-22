@@ -110,15 +110,24 @@ The `Specs/01` list is mostly closed. Still open:
    voice processing to it and the boosted samples reach every reader — measured float peak
    23.2, 10,399 samples clipped by the Int16 write (D-24). Not fixable from here and not a
    settings problem; the daemon now measures and records it.
-3. Device change mid-recording is **detected, not handled** — a watchdog finalizes the job and
+3. **The menu bar indicator is invisible in a full-screen space.** Teams runs full screen, and
+   macOS hides the menu bar there by default. Proven on 2026-09-22: the Dock log shows the
+   meeting in a `FullscreenSpace`, and the recording could only be started from the desktop
+   space. Mitigated by a machine setting, not by code —
+   `defaults write -g AppleMenuBarVisibleInFullscreen -bool true` (System Settings → Desktop &
+   Dock → menu bar → never hide). A floating always-on-top panel is the code fix if the setting
+   is not enough. Related: scribe is the **leftmost** status item, 139 pt from the notch
+   (notch x 771–956 on this display), so it is also the first icon macOS drops when a call
+   crowds the menu bar.
+4. Device change mid-recording is **detected, not handled** — a watchdog finalizes the job and
    notifies after 20 s of silence; the spec's preferred "rebuild the aggregate and continue" is
    not built. The AirPods test will say how urgent this is.
-4. Safari's audio family is **unverified** (`[capture.families]` ships a
+5. Safari's audio family is **unverified** (`[capture.families]` ships a
    `com.apple.WebKit` guess). Chrome and Teams are the daily drivers. Note that a
    `com.apple.WebKit` alias is deliberately NOT added for Teams: it would tap every WebKit
    process on the machine, including Safari's.
-5. Phase 0 (CouchDB + LiveSync + restic) not started — needs VPS access and passphrases.
-6. `scribe-cal` calendar access **is granted** in the launchd context — a 2026-09-22 Teams job
+6. Phase 0 (CouchDB + LiveSync + restic) not started — needs VPS access and passphrases.
+7. `scribe-cal` calendar access **is granted** in the launchd context — a 2026-09-22 Teams job
    published with title, attendees and organiser. It still fails (exit 5) when run from an
    interactive or agent shell, so re-running `enrich` by hand loses the calendar. Notes render
    untitled whenever no event overlaps the job window, which is always true for a file enqueued
