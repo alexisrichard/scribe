@@ -56,6 +56,13 @@ class Config:
     recording_state_ttl_s: int = 300
     calendar_slack_s: int = 300
 
+    # Acoustic crosstalk suppression (D-25). Thresholds measured on the
+    # 2026-09-22 Teams call; see echo.py for why two signals are required.
+    echo_enabled: bool = True
+    echo_similarity: float = 0.60      # text: SequenceMatcher ratio to a sys line
+    echo_window_s: float = 10.0        # text: how far apart the two may be reported
+    echo_min_chars: int = 20           # never judge a short interjection
+    echo_solo_ratio: float = 0.30      # audio veto: mic energy while the tap is quiet
     diarize_enabled: bool = True
     diarize_num_speakers: int = 2
     diarize_models_dir: Path = Path("~/.local/share/scribe/models").expanduser()
@@ -163,6 +170,7 @@ def load(path: Path | None = None) -> Config:
     archive = section("archive")
     retention = section("retention")
     diarize = section("diarize")
+    echo = section("echo")
 
     def required_path(key: str) -> Path:
         if key not in paths:
@@ -195,6 +203,11 @@ def load(path: Path | None = None) -> Config:
         calendar_slack_s=int(worker.get("calendar_slack_s", 300)),
         opus_bitrate=str(archive.get("opus_bitrate", "32k")),
         retention_audio_days=int(retention.get("audio_days", 90)),
+        echo_enabled=bool(echo.get("enabled", True)),
+        echo_similarity=float(echo.get("similarity", 0.60)),
+        echo_window_s=float(echo.get("window_s", 10.0)),
+        echo_min_chars=int(echo.get("min_chars", 20)),
+        echo_solo_ratio=float(echo.get("solo_ratio", 0.30)),
         diarize_enabled=bool(diarize.get("enabled", True)),
         diarize_num_speakers=int(diarize.get("num_speakers", 2)),
         diarize_models_dir=_expand(diarize.get("models_dir", "~/.local/share/scribe/models")),

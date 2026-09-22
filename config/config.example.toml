@@ -70,6 +70,26 @@ models_dir = "~/.local/share/scribe/models"
 # (memory: diarization-limits). Change only with evidence.
 embedding_model = "nemo_en_titanet_small.onnx"
 
+[echo]
+# Acoustic crosstalk suppression for dual-track jobs (D-25). On speakers the far
+# end reaches BOTH tracks — cleanly through the tap, and again through the air
+# into the mic — so every remote line is transcribed twice, once as Them and
+# once as a garbled Me. Irrelevant on headphones: nothing matches, nothing is
+# suppressed.
+#
+# Suppression needs TWO independent signals to agree, because either alone is
+# wrong: text cannot tell an echo from you repeating someone back, and whisper's
+# segment boundaries are too loose for timing to help (measured spread +/-7 s
+# against a true acoustic delay of 20 ms).
+enabled = true
+similarity = 0.60   # text: how close the mic line must be to a tap line
+window_s = 10.0     # text: how far apart the two may be reported
+min_chars = 20      # never judge a short interjection ("oui" matching "oui")
+# The audio veto. Mic energy while the TAP IS SILENT, over mic energy overall.
+# Your voice exists when the far end is quiet; an echo cannot. Below this the
+# line is echo. Measured on the 2026-09-22 call: echo 0.06, own speech 1.00.
+solo_ratio = 0.30
+
 [capture]
 # The menu bar daemon (ScribeCapture.app). Recording NEVER starts on its own
 # (D-23) — you pick one of three menu items, and the mode decides what is taped:

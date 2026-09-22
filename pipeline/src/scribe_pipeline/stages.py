@@ -360,6 +360,20 @@ def merge(cfg: Config, job: Job) -> dict:
             for sentence in _split_sentences(segment):
                 merged.append({"role": role, "label": ROLE_LABELS[role], **sentence})
 
+    # Tag, do not drop: a suppressed line stays in transcript.json with
+    # echo: true and is simply omitted from the note.
+    echo_path = job.work / "echo.json"
+    echoed = 0
+    if echo_path.exists():
+        spans = read_json(echo_path)["suppressed"]
+        for sentence in merged:
+            if sentence["role"] != "mic":
+                continue
+            mid = (sentence["start"] + sentence["end"]) / 2
+            if any(start <= mid <= end for start, end in spans):
+                sentence["echo"] = True
+                echoed += 1
+
     merged.sort(key=lambda s: s["start"])
 
     labelled = 0
@@ -370,7 +384,44 @@ def merge(cfg: Config, job: Job) -> dict:
         labelled = label_segments(merged, turns)
 
     atomic_write_json(job.work / "merged.json", {"segments": merged})
-    return {"segments": len(merged), "diarize_labelled": labelled}
+    return {"segments": len(merged), "diarize_labelled": labelled,
+            **({"echo_suppressed": echoed} if echoed else {})}
+
+
+# --- 4b. echo ----------------------------------------------------------------
+
+def suppress_echo(cfg: Config, job: Job) -> dict:
+    """Mark mic sentences that are the room echo of a tap line (D-25).
+
+    An enhancer, never a blocker: any failure logs and leaves the transcript
+    untouched, exactly like diarize. Nothing is deleted — merge tags the
+    sentences and render omits them from the note.
+    """
+    meta = job.meta()
+    roles = [t["role"] for t in meta["tracks"]]
+    if roles != ["mic", "sys"] and set(roles) != {"mic", "sys"}:
+        return {"skipped": "not a dual-track job"}
+    if not cfg.echo_enabled:
+        return {"skipped": "disabled in config"}
+
+    out = job.work / "echo.json"
+    out.unlink(missing_ok=True)      # a failed re-run must not leave stale spans
+    try:
+        from .echo import detect
+        result = detect(cfg, job, meta)
+    except Exception as error:                                # noqa: BLE001
+        log.warning("%s: echo detection failed (%s); transcript keeps both copies",
+                    job.id, error)
+        return {"skipped": f"failed: {error}"}
+
+    if "suppressed" not in result:
+        return result
+    atomic_write_json(out, result)
+    log.info("%s: echo — %d duplicate mic lines, %d suppressed, %d kept by the audio veto",
+             job.id, result["duplicates"], len(result["suppressed"]), result["vetoed"])
+    return {"duplicates": result["duplicates"],
+            "suppressed": len(result["suppressed"]),
+            "vetoed": result["vetoed"]}
 
 
 # --- 5. enrich ---------------------------------------------------------------
@@ -626,6 +677,7 @@ PIPELINE = [
     ("transcribe", transcribe),
     ("check", check),
     ("diarize", diarize),
+    ("echo", suppress_echo),
     ("merge", merge),
     ("enrich", enrich),
     ("render", render),

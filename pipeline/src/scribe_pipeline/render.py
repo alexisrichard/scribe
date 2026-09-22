@@ -108,6 +108,11 @@ def render_note(cfg: Config, job: Job, meta: dict, segments: list[dict],
         text = segment["text"].strip()
         if not text:
             continue
+        # The room echo of a line the tap already captured cleanly (D-25). It
+        # stays in transcript.json; printing it here is what produced every
+        # utterance twice, once as Them and once as a garbled Me.
+        if segment.get("echo"):
+            continue
         stamp = f"[{hms(segment['start'])}]"
         if segment.get("label"):
             lines.append(f"{stamp} **{segment['label']}:** {text}")

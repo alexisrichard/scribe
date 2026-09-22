@@ -592,3 +592,49 @@ are now measured, and both land in `meta.notes` where the job keeps them.
 job. A future engine could apply a fixed pad on detecting float > 1.0, at the cost of a level
 change mid-file.
 
+
+---
+
+### D-25 — Crosstalk suppression needs two signals, and deletes nothing (2026-09-22)
+
+**Amends D-13.** Dual-track was chosen *instead of* diarization because mic/sys roles are
+ground truth. That holds only on headphones. On speakers the far end reaches both tracks —
+cleanly through the tap, and again through the air into the microphone — so every remote
+utterance is transcribed twice, once as "Them" and once as a garbled "Me". Reported from a real
+meeting: *"the tags are unusable on their own."*
+
+Measured on job `2026-09-22T075933Z-0ujsip` (35 min, Teams, speakers): **75%** of substantial
+`sys` segments had a near-duplicate in `mic`; **22%** of the mic track was echo.
+
+**Why not text alone.** It cannot separate "the speaker bled into my mic" from "I repeated back
+what he just said", which is ordinary in a meeting. On this recording a text-only rule would
+have deleted *"pour ETUS pour moi c'est un truc à part"* — Alexis's own words, 0.97 similar to
+a line Gizzi had just spoken.
+
+**Why not timing.** The acoustic delay is ~20 ms, confirmed twice independently: the global
+envelope correlation peaks at +0.02 s, and the median text delta is +0.02 s. But whisper's
+segment boundaries are not utterance boundaries, so the apparent offset spans ±7 s and the echo
+copy frequently appears to start *before* its own source. "An echo cannot precede its source"
+is true of the audio and useless on the segments.
+
+**What is used instead — two independent signals that must agree:**
+
+1. **Text** — the mic line closely matches a nearby tap line. High recall.
+2. **Audio veto** — mic energy measured *while the tap is silent*, relative to the segment's
+   overall energy. Your voice exists when the far end is quiet; an echo cannot. Measured
+   separation on this call: **echo 0.06 (p90 0.29), own speech 1.00 (p10 0.90)**.
+
+Plain envelope correlation was tried first and rejected: it separated in the bulk (0.68 vs
+0.04) but flagged ~17% of genuine speech, because it cannot handle both people talking at once.
+
+Result on the real meeting: 132 text duplicates, **129 suppressed, 3 kept by the audio veto**.
+
+**Nothing is deleted.** Suppressed sentences stay in `transcript.json` with `echo: true` and
+are omitted from the rendered note. Hard invariant #1 is about not losing source data, and a
+heuristic — however well measured — has no business destroying transcript text.
+
+**No capture-time warning.** Recording on speakers is normal and the pipeline now handles it.
+
+**Rejected: acoustic echo cancellation** (subtracting the tap from the mic). It operates on the
+archived audio, so a mistake is permanent, and it buys nothing the transcript-level fix does
+not already deliver.
