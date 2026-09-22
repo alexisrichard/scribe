@@ -116,9 +116,12 @@ The `Specs/01` list is mostly closed. Still open:
    space. Mitigated by a machine setting, not by code —
    `defaults write -g AppleMenuBarVisibleInFullscreen -bool true` (System Settings → Desktop &
    Dock → menu bar → never hide). A floating always-on-top panel is the code fix if the setting
-   is not enough. Related: scribe is the **leftmost** status item, 139 pt from the notch
-   (notch x 771–956 on this display), so it is also the first icon macOS drops when a call
-   crowds the menu bar.
+   is not enough. The setting was applied on 2026-09-22 at 15:20, and a Teams call at 20:05
+   showed the icon. Not a clean A/B: it is unknown whether that call ran inside the full-screen
+   window. Related risk, still open: the icon row reorders by itself (scribe was leftmost at
+   x=1095 at 15:30, and at x=1171 at 20:07), and the leftmost icon is the first one macOS drops
+   when a call crowds the row. Right of the notch (x 771–956 on this display) there are only
+   139 pt of free space.
 4. Device change mid-recording is **detected, not handled** — a watchdog finalizes the job and
    notifies after 20 s of silence; the spec's preferred "rebuild the aggregate and continue" is
    not built. The AirPods test will say how urgent this is.
