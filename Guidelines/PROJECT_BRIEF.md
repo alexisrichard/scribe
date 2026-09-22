@@ -47,7 +47,8 @@ the domain vocabulary better. Turbo is what runs.
 
 ## Current state
 
-**As of 2026-08-01: Phases 1 and 2 built and running. Phase 0 (vault sync) not started.**
+**As of 2026-09-22: Phases 1 and 2 built, running, and proven on real meetings.
+Phase 0 (vault sync) not started.**
 
 Working end to end on this Mac, unattended:
 
@@ -56,46 +57,68 @@ Working end to end on this Mac, unattended:
   tap + mic through one aggregate device, both tracks from a single IOProc, sample-aligned by
   construction. Recording starts only when a human picks a mode (D-23) — the auto-trigger and
   its debounce are gone. Mic-only capture for in-person meetings needs no system-audio grant.
-  Panic hotkey ⌃⌥⌘D, crash recovery.
+  Starts at login via SMAppService (D-22). Panic hotkey ⌃⌥⌘D, crash recovery.
 - **Pipeline worker** — launchd agent, verified on real French and English meetings.
   whisper.cpp `large-v3-turbo` with VAD and a repetition tripwire (D-21, engine selectable —
   Apple SpeechAnalyzer retained behind one config line), measured language detection with a
   confidence floor (D-20), single-track diarization (per-sentence embeddings + k-means, D-21),
-  checksum-verified Opus archive, retention with dry-run default.
+  crosstalk suppression for dual-track jobs (D-25), checksum-verified Opus archive, retention
+  with dry-run default. It drains by itself: on 2026-09-22 a job was picked up 6 s after the
+  recording stopped and published 2 min 21 s later, unprompted.
 - **Vault** — `~/Documents/Vault/Neverhack`. Raw transcripts land buried in
   `_scribe/transcripts/`; the visible layer is LLM-treated notes owned by the NeverHack
   project (D-19). No LiveSync yet.
 
-**Proven by real runs:** a Chrome capture produced a job folder that the pipeline transcribed
-and published automatically; two real 50-minute meetings (French, thick accent; English,
-Italian accent) transcribed and diarized.
+**Proven by real runs:**
+
+| date | what it proved |
+|---|---|
+| 2026-09-21 | 68 min NeverHack onboarding, 13,616 words — but via the room mic, tap silent |
+| 2026-09-21 | 60 min **in-person** meeting: one `single`-role track, diarized |
+| 2026-09-22 | 35 min Teams call: **both tracks non-silent**, Me/Them from capture roles, calendar title and attendees |
 
 **Dev setup:** `cd pipeline && uv sync && ../scripts/link-onnxruntime.sh .venv`, then
-`.venv/bin/python -m pytest` (136 tests as of 2026-09-21). Without the link script,
+`.venv/bin/python -m pytest` (168 tests as of 2026-09-22). Without the link script,
 `import sherpa_onnx` fails in any fresh venv.
 
-### The one thing still unproven
+**Deploying:** run `./bootstrap.sh` from a worktree that has *everything* merged. It installs
+whatever worktree it is run from, wholesale — see the convention in `CLAUDE.md` and the
+one-line staleness check there. Everything is on `main` as of 2026-09-22; keep it that way.
 
-**No real meeting has been captured by the daemon end to end.** The Definition of Done in
-`Specs/01` needs a genuine call: both tracks non-silent, a clap landing at the same offset in
-both files, a fully-muted meeting still producing a job, and an AirPods switch mid-call not
-splitting it. Run `open -a ScribeCapture --args --self-test com.google.Chrome 12` before
-trusting a new meeting app.
+### Definition of done — what is left
+
+The `Specs/01` list is mostly closed. Still open:
+
+- [ ] Clap alignment measured on a real call (the tracks are aligned by construction, but the
+      transient has never been checked in both files).
+- [ ] A meeting spent entirely muted still produces a job.
+- [ ] Connecting AirPods mid-call does not split or corrupt the recording.
+- [ ] "Other ▸" lists an app **once**, not once per helper process (implemented and unit-safe,
+      never seen on screen).
 
 ### Known gaps, in priority order
 
-1. Device change mid-recording is **detected, not handled** — a watchdog finalizes the job and
+1. **Recording on speakers puts the far end on both tracks.** D-25 suppresses the duplicate in
+   the transcript, validated on a real meeting (132 duplicates, 129 suppressed, 3 kept by the
+   audio veto). Headphones avoid it entirely and give better audio; the suppression is the
+   safety net for when they are not to hand.
+2. **Teams clips the microphone.** Once a VoIP client opens the shared input, macOS applies
+   voice processing to it and the boosted samples reach every reader — measured float peak
+   23.2, 10,399 samples clipped by the Int16 write (D-24). Not fixable from here and not a
+   settings problem; the daemon now measures and records it.
+3. Device change mid-recording is **detected, not handled** — a watchdog finalizes the job and
    notifies after 20 s of silence; the spec's preferred "rebuild the aggregate and continue" is
    not built. The AirPods test will say how urgent this is.
-2. Safari's audio family is **unverified** (`[capture.families]` ships a
-   `com.apple.WebKit` guess). Chrome is the daily driver.
-3. Phase 0 (CouchDB + LiveSync + restic) not started — needs VPS access and passphrases.
-4. `scribe-cal` calendar access **is granted** (confirmed 2026-09-21 from a launchd run:
-   `enrich` recorded `source: scribe-cal, matched: false` with no warning, where a denial
-   exits 5 and logs one). Notes still render untitled whenever no calendar event overlaps
-   the job window — which is always true for a hand-dropped file enqueued with
-   `scribe process`, since `render.py` can only take a title from a calendar match and
-   there is no way to pass one in.
+4. Safari's audio family is **unverified** (`[capture.families]` ships a
+   `com.apple.WebKit` guess). Chrome and Teams are the daily drivers. Note that a
+   `com.apple.WebKit` alias is deliberately NOT added for Teams: it would tap every WebKit
+   process on the machine, including Safari's.
+5. Phase 0 (CouchDB + LiveSync + restic) not started — needs VPS access and passphrases.
+6. `scribe-cal` calendar access **is granted** in the launchd context — a 2026-09-22 Teams job
+   published with title, attendees and organiser. It still fails (exit 5) when run from an
+   interactive or agent shell, so re-running `enrich` by hand loses the calendar. Notes render
+   untitled whenever no event overlaps the job window, which is always true for a file enqueued
+   with `scribe process`.
 
 ## Consent
 
