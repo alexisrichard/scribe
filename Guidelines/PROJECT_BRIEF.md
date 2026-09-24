@@ -110,18 +110,22 @@ The `Specs/01` list is mostly closed. Still open:
    voice processing to it and the boosted samples reach every reader — measured float peak
    23.2, 10,399 samples clipped by the Int16 write (D-24). Not fixable from here and not a
    settings problem; the daemon now measures and records it.
-3. **The menu bar indicator is invisible in a full-screen space.** Teams runs full screen, and
-   macOS hides the menu bar there by default. Proven on 2026-09-22: the Dock log shows the
-   meeting in a `FullscreenSpace`, and the recording could only be started from the desktop
-   space. Mitigated by a machine setting, not by code —
-   `defaults write -g AppleMenuBarVisibleInFullscreen -bool true` (System Settings → Desktop &
-   Dock → menu bar → never hide). A floating always-on-top panel is the code fix if the setting
-   is not enough. The setting was applied on 2026-09-22 at 15:20, and a Teams call at 20:05
-   showed the icon. Not a clean A/B: it is unknown whether that call ran inside the full-screen
-   window. Related risk, still open: the icon row reorders by itself (scribe was leftmost at
-   x=1095 at 15:30, and at x=1171 at 20:07), and the leftmost icon is the first one macOS drops
-   when a call crowds the row. Right of the notch (x 771–956 on this display) there are only
-   139 pt of free space.
+3. **The menu bar icon is dropped during a call — cause proven, mitigated by hand.** macOS
+   lays status icons out from the right and hides the ones at the **left end** when the row
+   runs out of space before the notch (notch x 771–956 on this display; 139 pt free right of
+   it). A Teams call takes about 190 pt: a ~150 pt meeting item ("3m: <meeting name>") and a
+   ~40 pt audio and video indicator. The scribe item also **doubles from 33 pt to 74 pt when
+   recording starts** (measured live), because of the bold symbol and the timer text. Measured
+   on 2026-09-23: the icon vanished seconds after the recording started. The app had **no saved
+   preferred position**, so it floated to the left end — the end macOS cuts. Fixed by hand:
+   ⌘-dragged to the right end of the third-party icons (x=1355, saved position 342 from the
+   right edge), which leaves ~399 pt of icons and space for macOS to eat first. **Trap:** a
+   ⌘-drag to the left can park the icon **under the notch**, where it is invisible and
+   unclickable — seen at saved position 821, item at x=883. No code guard yet; an explicit
+   `autosaveName` plus a clamp that rejects a saved position under or left of the notch is the
+   fix. Separately, `AppleMenuBarVisibleInFullscreen` was set to true on 2026-09-22, because
+   Teams runs in a full-screen space and macOS hides the menu bar there by default. That is a
+   real second cause, but it was not the cause of the dropped icon.
 4. Device change mid-recording is **detected, not handled** — a watchdog finalizes the job and
    notifies after 20 s of silence; the spec's preferred "rebuild the aggregate and continue" is
    not built. The AirPods test will say how urgent this is.
