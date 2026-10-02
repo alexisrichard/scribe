@@ -177,6 +177,17 @@ Proven on 2026-10-02 with a test copy of this build (bundle ID
 The production bundle `com.alexisrichard.scribe` gets the same path at its first
 post after this build is deployed.
 
+**App icon.** The image in every banner is the app icon,
+`Resources/AppIcon.icns`, drawn by `scripts/make-icon.swift`: the idle menu bar
+`waveform` on indigo, never red (invariant #7). Until 2026-10-02 the bundle had
+no icon, and banners showed a blank placeholder. NotificationCenter caches app
+info, and it keeps the blank icon after an icon is added. Measured on 2026-10-02
+with test copies: a new bundle ID at an old path showed blank, an old bundle ID
+at a new path showed blank, and a new ID at a new path showed the icon. The
+production app keeps its path, so its first banners after the deploy can still
+be blank. **VERIFY:** a log out and log in, which restarts NotificationCenter,
+clears that cache.
+
 A "Don't Allow" answer sets the status to `denied`, and the log then says
 `suppressed: … status denied`. Change it in System Settings → Notifications →
 scribe. **VERIFY:** the prompt is a banner, and **Allow** is inside its

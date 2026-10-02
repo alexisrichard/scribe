@@ -2,6 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- Resources/AppIcon.icns: the image in every notification banner. -->
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<!-- Fixed forever (D-16): TCC keys on this plus the signature. -->
 	<key>CFBundleIdentifier</key>
 	<string>com.alexisrichard.scribe</string>
