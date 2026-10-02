@@ -139,9 +139,19 @@ The daemon reports a lost track only by notification. From the first run until
 ones. The daemon asked for permission once at launch and cached the answer. That
 request failed (`Requested authorization [ didGrant: 0 hasError: 1 ]` in the system
 log at the launches of 2026-09-21 and 2026-09-22), and the code discarded the error.
-No prompt appeared, and ScribeCapture is not in `com.apple.ncprefs`, so it never
-appeared in System Settings → Notifications. One of those lines was "lost the meeting audio",
+Nothing ever logged the status. One of those lines was "lost the meeting audio",
 2 minutes into a 3-hour meeting.
+
+The first deploy of the fix (2026-10-02 13:33) logged the answer at launch:
+`authorization request (launch) granted=false, status denied`, with no prompt.
+So macOS held a "Don't Allow" for `com.alexisrichard.scribe`, and no app can ask
+again after that. The error text for that state is the one the old code
+discarded: "Notifications are not allowed for this application". When the
+denial happened is not known. The fix is manual: System Settings →
+Notifications → scribe → Allow notifications.
+
+`com.apple.ncprefs` is not a reliable record of this on macOS 26: test bundle
+IDs that macOS had answered for, both allowed and denied, were not in it.
 
 `Notifications.post` now reads the live status for each post. When the status is
 `notDetermined`, it asks again, so the prompt appears. Each post logs
@@ -174,8 +184,8 @@ Proven on 2026-10-02 with a test copy of this build (bundle ID
 `com.alexisrichard.scribe.notiftest3`, in `~/Applications`): the post found
 `notDetermined`, asked again, the prompt was allowed, and `usernoted` logged
 `Presenting <NotificationRecord app:"com.alexisrichard.scribe.notiftest3" …>`.
-The production bundle `com.alexisrichard.scribe` gets the same path at its first
-post after this build is deployed.
+A bundle ID that is already `denied` gets no prompt. It must be allowed in System
+Settings.
 
 **App icon.** The image in every banner is the app icon,
 `Resources/AppIcon.icns`, drawn by `scripts/make-icon.swift`: the idle menu bar
@@ -194,13 +204,13 @@ scribe. **VERIFY:** the prompt is a banner, and **Allow** is inside its
 **Options** menu. On 2026-10-02 two test prompts were answered "allow: NO" in
 1.5 s and 24 s, so the banner is easy to dismiss by mistake.
 
-**VERIFY:** why the production request failed. The persisted log does not keep
-the reason for those launches. A probe bundle gets the same failure from
-`/private/tmp`: `UNErrorDomain 1` ("Notifications are not allowed for this
-application"), and `usernoted` logs "Failed to find or validate client of
-identifier". From `~/Applications` and `/Applications`, the same
-probe got a normal prompt, with the production Info.plist and entitlements too.
-A stale LaunchServices record for the same bundle ID did not cause it.
+A second failure gives the same error text with the status `notDetermined`: a
+bundle under `/private/tmp`. There, `usernoted` logs "Failed to find or validate
+client of identifier", and no prompt appears. From `~/Applications` and
+`/Applications`, the same probe got a normal prompt. A stale LaunchServices
+record for the same bundle ID did not cause it. Because each line now logs the
+status, the two failures are easy to tell apart: `denied` against
+`notDetermined`.
 
 ### TCC is per responsible process — this is why D-16 exists
 
