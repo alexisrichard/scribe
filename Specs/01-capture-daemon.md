@@ -170,6 +170,13 @@ screen, 10 accepted but not on screen, 8 suppressed or failed, 9 the prompt got 
 answer in 120 s. **VERIFY:** "on screen" is read from `alertStyle` and
 `alertSetting`; that these two fields predict a visible banner is not yet confirmed.
 
+Proven on 2026-10-02 with a test copy of this build (bundle ID
+`com.alexisrichard.scribe.notiftest3`, in `~/Applications`): the post found
+`notDetermined`, asked again, the prompt was allowed, and `usernoted` logged
+`Presenting <NotificationRecord app:"com.alexisrichard.scribe.notiftest3" …>`.
+The production bundle `com.alexisrichard.scribe` gets the same path at its first
+post after this build is deployed.
+
 A "Don't Allow" answer sets the status to `denied`, and the log then says
 `suppressed: … status denied`. Change it in System Settings → Notifications →
 scribe. **VERIFY:** the prompt is a banner, and **Allow** is inside its
