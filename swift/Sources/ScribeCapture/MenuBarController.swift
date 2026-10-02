@@ -357,26 +357,131 @@ extension MenuBarController: RecordingControllerDelegate {
 
 // MARK: - Notifications
 
+/// The status is read from the system on every post, never cached. A cached
+/// launch-time answer suppressed all 112 notifications the daemon ever sent:
+/// the launch request failed (`hasError: 1` in the system log, reason not
+/// kept), the error was discarded, and nothing asked again. The status can
+/// also change later in System Settings. See Specs/01, "Notifications must be
+/// measured too".
 enum Notifications {
-    nonisolated(unsafe) private static var authorized = false
+    enum Outcome: Sendable {
+        /// Accepted, and the settings show a banner or an alert.
+        case shown
+        /// Accepted, but the settings show nothing on screen (style None, or
+        /// alerts off). It only lands in Notification Center.
+        case silent
+        case suppressed
+    }
+
+    /// Every post is asynchronous (two XPC round trips). The app waits on this
+    /// at quit, or the "Meeting captured" notification that quit itself
+    /// triggers dies with the process.
+    private static let pending = DispatchGroup()
 
     static func requestAuthorization() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { granted, _ in
-            authorized = granted
+        request(context: "launch") { _ in }
+    }
+
+    /// Blocks until in-flight posts finish, or until `timeout` seconds pass.
+    static func waitForPending(timeout: Double) {
+        _ = pending.wait(timeout: .now() + timeout)
+    }
+
+    static func post(title: String, body: String,
+                     completion: (@Sendable (Outcome) -> Void)? = nil) {
+        // Synchronous, so the call is in the log even if the system never answers.
+        Log.info("notification (posting): \(title) — \(body)")
+        pending.enter()
+        let finish: @Sendable (Outcome) -> Void = { outcome in
+            completion?(outcome)
+            pending.leave()
+        }
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional:
+                deliver(title: title, body: body, settings: settings, finish: finish)
+            case .notDetermined:
+                // The launch request failed or was never answered. Ask again:
+                // a prompt now is better than a silent problem.
+                request(context: "post") { settings in
+                    if settings.authorizationStatus == .authorized {
+                        deliver(title: title, body: body, settings: settings, finish: finish)
+                    } else {
+                        suppress(title: title, body: body, settings: describe(settings))
+                        finish(.suppressed)
+                    }
+                }
+            case .denied:
+                suppress(title: title, body: body, settings: describe(settings)
+                         + " — allow scribe in System Settings → Notifications")
+                finish(.suppressed)
+            @unknown default:
+                suppress(title: title, body: body, settings: describe(settings))
+                finish(.suppressed)
+            }
         }
     }
 
-    static func post(title: String, body: String) {
-        guard authorized else {
-            Log.info("notification (suppressed): \(title) — \(body)")
-            return
+    /// `completion` receives the settings read after the request answered.
+    private static func request(context: String,
+                                completion: @escaping @Sendable (UNNotificationSettings) -> Void) {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { granted, error in
+            UNUserNotificationCenter.current().getNotificationSettings { settings in
+                let reason = error.map { " — \($0.localizedDescription)" } ?? ""
+                let line = "notifications: authorization request (\(context)) granted=\(granted), "
+                         + "\(describe(settings))\(reason)"
+                if granted { Log.info(line) } else { Log.warn(line) }
+                completion(settings)
+            }
         }
+    }
+
+    private static func deliver(title: String, body: String, settings: UNNotificationSettings,
+                                finish: @escaping @Sendable (Outcome) -> Void) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         let request = UNNotificationRequest(identifier: UUID().uuidString,
                                             content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
-        Log.info("notification: \(title) — \(body)")
+        let state = describe(settings)
+        let onScreen = settings.alertStyle != .none && settings.alertSetting == .enabled
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error {
+                Log.error("notification (failed: \(error.localizedDescription); \(state)): "
+                        + "\(title) — \(body)")
+                finish(.suppressed)
+            } else if onScreen {
+                Log.info("notification: \(title) — \(body)")
+                finish(.shown)
+            } else {
+                Log.warn("notification (not on screen: \(state) — set a banner style in "
+                       + "System Settings → Notifications → scribe): \(title) — \(body)")
+                finish(.silent)
+            }
+        }
+    }
+
+    private static func suppress(title: String, body: String, settings: String) {
+        Log.warn("notification (suppressed: \(settings)): \(title) — \(body)")
+    }
+
+    private static func describe(_ settings: UNNotificationSettings) -> String {
+        let status: String
+        switch settings.authorizationStatus {
+        case .notDetermined: status = "notDetermined"
+        case .denied: status = "denied"
+        case .authorized: status = "authorized"
+        case .provisional: status = "provisional"
+        @unknown default: status = "unknown(\(settings.authorizationStatus.rawValue))"
+        }
+        let style: String
+        switch settings.alertStyle {
+        case .none: style = "none"
+        case .banner: style = "banner"
+        case .alert: style = "alert"
+        @unknown default: style = "unknown(\(settings.alertStyle.rawValue))"
+        }
+        let alerts = settings.alertSetting == .enabled ? "alerts on" : "alerts off"
+        return "status \(status), style \(style), \(alerts)"
     }
 }

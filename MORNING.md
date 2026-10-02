@@ -36,11 +36,11 @@ depends on).
 If you want a 15-second sanity check first, play something in Chrome and run:
 
 ```bash
-open -a ScribeCapture --args --self-test com.google.Chrome 12
+open -n -a ScribeCapture --args --self-test com.google.Chrome 12
 ```
 
 then look at `~/.local/state/scribe/capture.log` for `tap: carries audio ✓`. It must be run via
-`open -a` — running the binary from a terminal is judged under Terminal's permissions and can
+`open -n -a` — running the binary from a terminal is judged under Terminal's permissions and can
 pass while the daemon fails.
 
 ## Also fixed tonight (second adversarial review, 9 majors)

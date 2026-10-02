@@ -95,7 +95,7 @@ Safari to play, and the only `com.apple.WebKit.GPU` object present belonged to a
 thumbnail extension (`out=0`). To settle it: play audio in a Safari tab, then
 
 ```
-open -a ScribeCapture --args --self-test com.apple.Safari 10
+open -n -a ScribeCapture --args --self-test com.apple.Safari 10
 ```
 
 and check `capture.log` for `tap: carries audio`. If the alias is wrong, widen
@@ -116,13 +116,73 @@ Terminal's grants (which are usually broader) and can pass while the daemon
 still records silence.
 
 ```
-open -a ScribeCapture --args --self-test com.google.Chrome 12   # correct
-./ScribeCapture --self-test com.google.Chrome 12                # Terminal's grants
+open -n -a ScribeCapture --args --self-test com.google.Chrome 12   # correct
+open -a ScribeCapture --args --self-test com.google.Chrome 12      # no-op if the daemon runs
+./ScribeCapture --self-test com.google.Chrome 12                   # Terminal's grants
 ```
+
+**Use `open -n`.** The daemon runs all the time, and `open -a` without `-n` only
+activates the running instance. The arguments are discarded with no error, and
+no self-test runs. `-n` starts a second instance that receives `--args`. Each
+self-test exits before the daemon's instance lock, so the two do not conflict.
+Measured on macOS 26.6.1, 2026-10-02: a running app did not receive argv from
+`open -a … --args`, and a second instance from `open -n -a … --args` did.
 
 Results go to `~/.local/state/scribe/capture.log`. It refuses to run while a
 real recording is in progress, and deletes its temporary capture unless
 `--keep` is passed.
+
+### Notifications must be measured too
+
+The daemon reports a lost track only by notification. From the first run until
+2026-10-02, the log held 112 `notification (suppressed)` lines and 0 delivered
+ones. The daemon asked for permission once at launch and cached the answer. That
+request failed (`Requested authorization [ didGrant: 0 hasError: 1 ]` in the system
+log at the launches of 2026-09-21 and 2026-09-22), and the code discarded the error.
+No prompt appeared, and ScribeCapture is not in `com.apple.ncprefs`, so it never
+appeared in System Settings → Notifications. One of those lines was "lost the meeting audio",
+2 minutes into a 3-hour meeting.
+
+`Notifications.post` now reads the live status for each post. When the status is
+`notDetermined`, it asks again, so the prompt appears. Each post logs
+`notification (posting): …` at once, then one outcome line with the real status:
+
+| Log line | Meaning |
+|---|---|
+| `notification: …` | Accepted, and the settings show a banner or an alert |
+| `notification (not on screen: …)` | Accepted, but style None or alerts off: Notification Center only |
+| `notification (suppressed: …)` | Not authorized |
+| `notification (failed: …)` | Authorized, but the system refused the request |
+
+To count suppressions, grep `notification (suppressed` with no closing
+parenthesis: the old lines end in `)`, the new ones in `: status …)`. At quit,
+the app waits up to 3 s for posts in flight, because quit itself posts
+"Meeting captured". To check delivery on demand:
+
+```
+open -n -a ScribeCapture --args --test-notification
+```
+
+The log line `test-notification: accepted by the system, settings show it on screen`
+is the pass condition. `open` does not return the app's exit status, so the log
+is the only signal through `open`. Exit codes, for a direct run of the binary: 0 on
+screen, 10 accepted but not on screen, 8 suppressed or failed, 9 the prompt got no
+answer in 120 s. **VERIFY:** "on screen" is read from `alertStyle` and
+`alertSetting`; that these two fields predict a visible banner is not yet confirmed.
+
+A "Don't Allow" answer sets the status to `denied`, and the log then says
+`suppressed: … status denied`. Change it in System Settings → Notifications →
+scribe. **VERIFY:** the prompt is a banner, and **Allow** is inside its
+**Options** menu. On 2026-10-02 two test prompts were answered "allow: NO" in
+1.5 s and 24 s, so the banner is easy to dismiss by mistake.
+
+**VERIFY:** why the production request failed. The persisted log does not keep
+the reason for those launches. A probe bundle gets the same failure from
+`/private/tmp`: `UNErrorDomain 1` ("Notifications are not allowed for this
+application"), and `usernoted` logs "Failed to find or validate client of
+identifier". From `~/Applications` and `/Applications`, the same
+probe got a normal prompt, with the production Info.plist and entitlements too.
+A stale LaunchServices record for the same bundle ID did not cause it.
 
 ### TCC is per responsible process — this is why D-16 exists
 
@@ -381,11 +441,11 @@ config) as *not recording*, so a crashed daemon cannot wedge the pipeline. Write
 ### Verifying the mic-only path without a meeting
 
 ```
-open -a ScribeCapture --args --self-test-in-person 10
+open -n -a ScribeCapture --args --self-test-in-person 10
 ```
 
 Reports into `~/.local/state/scribe/capture.log`: the input layout, the measured
-peak, and — the part that matters — `roles=["single"]`. Must be run via `open -a`
+peak, and — the part that matters — `roles=["single"]`. Must be run via `open -n -a`
 so it is judged under the bundle's own TCC grants (D-16); running the binary from
 a shell measures Terminal's permissions instead and can pass while the daemon fails.
 

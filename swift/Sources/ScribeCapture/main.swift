@@ -58,6 +58,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Finalize rather than lose a meeting; the controller guards the
         // not-recording case.
         controller?.endCapture()
+        // endCapture() posts "Meeting captured"; posting is asynchronous.
+        Notifications.waitForPending(timeout: 3)
+        Log.flush()
     }
 
     /// ⌃⌥⌘D — stop and discard, from anywhere. The panic button.
@@ -122,6 +125,12 @@ if let index = CommandLine.arguments.firstIndex(of: "--self-test-in-person") {
     let seconds = index + 1 < CommandLine.arguments.count
         ? Double(CommandLine.arguments[index + 1]) ?? 12 : 12
     SelfTest.runInPerson(seconds: seconds)
+}
+
+// --test-notification: post one notification through the production path and
+// log whether the system accepted it, then exit.
+if CommandLine.arguments.contains("--test-notification") {
+    SelfTest.runNotification()
 }
 
 let app = NSApplication.shared
