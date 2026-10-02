@@ -252,9 +252,9 @@ final class MenuBarController: NSObject {
         // path, so enabling this from a build-directory copy would pin the login item to
         // a bundle that the next build deletes.
         guard LoginItem.isInstalledCopy else {
-            Notifications.post(title: "scribe",
-                               body: "Install scribe to /Applications before enabling "
-                                   + "start-at-login (scripts/build-app.sh --install).")
+            Notifications.post(title: "Start at login is not on",
+                               body: "Install scribe to /Applications first "
+                                   + "(scripts/build-app.sh --install).")
             return
         }
 
@@ -262,16 +262,15 @@ final class MenuBarController: NSObject {
         // register() reports success even when the user has switched the app off in
         // System Settings; only the status afterwards tells the truth.
         if LoginItem.state == .blocked {
-            Notifications.post(title: "scribe",
+            Notifications.post(title: "Start at login is blocked",
                                body: "Allow scribe in System Settings → General → "
-                                   + "Login Items & Extensions to start it automatically.")
+                                   + "Login Items & Extensions.")
             LoginItem.openSystemSettings()
         } else if !registered {
             // Otherwise the click does nothing, the checkmark stays off, and the only
             // trace is a log line the user has no reason to open.
-            Notifications.post(title: "scribe",
-                               body: "Could not enable start-at-login — see the log "
-                                   + "(menu: Open log…).")
+            Notifications.post(title: "Start at login failed",
+                               body: "See the log (menu: Open log…).")
         } else if let config = try? Config.load() {
             LoginItem.markSettled(stateDir: config.stateDir, note: "enabled from the menu")
         }
@@ -289,7 +288,7 @@ final class MenuBarController: NSObject {
         let opened = panes.compactMap(URL.init(string:)).filter { NSWorkspace.shared.open($0) }
         if opened.isEmpty {
             Log.warn("could not open privacy settings")
-            Notifications.post(title: "scribe",
+            Notifications.post(title: "Could not open the privacy settings",
                                body: "Open System Settings → Privacy & Security → "
                                    + "Screen & System Audio Recording, and Microphone.")
         }

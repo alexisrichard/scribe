@@ -199,8 +199,8 @@ enum SelfTest {
         // same kind of client.
         NSApplication.shared.setActivationPolicy(.accessory)
 
-        Notifications.post(title: "scribe",
-                           body: "Test notification. If you can read this, scribe can warn you.") { outcome in
+        Notifications.post(title: "Test notification",
+                           body: "If you can read this, scribe can warn you during a meeting.") { outcome in
             // Exit on the main thread, so it cannot race the timeout below.
             DispatchQueue.main.async {
                 let code: Int32

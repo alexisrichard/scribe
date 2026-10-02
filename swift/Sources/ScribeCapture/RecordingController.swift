@@ -137,7 +137,7 @@ final class RecordingController {
             Log.error("capture failed to start: \(error.localizedDescription)")
             if let staging { JobWriter.discard(staging: staging) }
             reset()
-            notify("scribe: recording failed to start", error.localizedDescription)
+            notify("Recording did not start", error.localizedDescription)
         }
     }
 
@@ -176,7 +176,7 @@ final class RecordingController {
 
         if let writeError = result.writeError {
             Log.error("write error during capture: \(writeError)")
-            notify("scribe: recording problem", writeError)
+            notify("Problem writing the recording", writeError)
         }
 
         // Below the floor it is a misfire, not a meeting — the pipeline would
@@ -204,12 +204,13 @@ final class RecordingController {
         if let startupNote { notes.append(startupNote) }
         if result.sysSilent {
             notes.append("sys track is digitally silent — system audio recording permission?")
-            notify("scribe: no meeting audio captured",
-                   "The other side's audio was silent. Check Screen & System Audio Recording permission.")
+            notify("No audio from the meeting app",
+                   "The other side was silent. Check that the call plays on this Mac, "
+                 + "and the Screen & System Audio Recording permission.")
         }
         if result.micSilent {
             notes.append("mic track is digitally silent — microphone permission?")
-            notify("scribe: no microphone audio", "Check Microphone permission for scribe.")
+            notify("No audio from your microphone", "Check the Microphone permission for scribe.")
         }
 
         // Overload is the mirror image of silence, and until now only silence
@@ -231,9 +232,9 @@ final class RecordingController {
             Log.warn("\(label) peak \(peak) exceeds full scale — track is clipped")
         }
         if result.micPeak > 1.0 || result.sysPeak > 1.0 {
-            notify("scribe: recording was too loud",
-                   "A track clipped. The transcript is usually still fine — see the note "
-                 + "in the job for the measured peak.")
+            notify("Recording was too loud",
+                   "A track clipped. The transcript is usually still fine. "
+                 + "The job note has the measured peak.")
         }
 
         do {
@@ -245,7 +246,7 @@ final class RecordingController {
                                               result.duration / 60))
         } catch {
             Log.error("failed to emit job: \(error.localizedDescription)")
-            notify("scribe: could not queue recording", error.localizedDescription)
+            notify("Could not queue the recording", error.localizedDescription)
         }
         reset()
         delegate?.recordingStateChanged(isRecording: false, since: nil)
@@ -400,7 +401,7 @@ final class RecordingController {
         guard engine.isRunning else { return }
         if let writeError = engine.currentWriteError {
             Log.error("stopping capture: \(writeError)")
-            notify("scribe: recording stopped", writeError)
+            notify("Recording stopped", writeError)
             endCapture()
             return
         }
@@ -418,9 +419,9 @@ final class RecordingController {
                 if !warnedTapLost, Date().timeIntervalSince(quiet) >= 120 {
                     warnedTapLost = true
                     Log.error("tap has carried no audio for 2 minutes — helper restarted?")
-                    notify("scribe: lost the meeting audio",
-                           "No audio from the app for 2 minutes. Stop and restart the recording "
-                         + "if the call is still going.")
+                    notify("Lost the meeting audio",
+                           "No audio from the meeting app for 2 minutes. If the call continues, "
+                         + "stop and start the recording again.")
                 }
             } else {
                 sysQuietSince = Date()
@@ -439,8 +440,9 @@ final class RecordingController {
         }
         if Date().timeIntervalSince(since) >= 20 {
             Log.error("no audio for 20s — input device gone? finalizing")
-            notify("scribe: audio stopped",
-                   "No audio for 20 seconds (device change?). Saving what was captured.")
+            notify("Audio stopped, recording saved",
+                   "No audio for 20 seconds, possibly a device change. "
+                 + "scribe saved what it captured.")
             endCapture()
         }
     }
@@ -482,8 +484,8 @@ final class RecordingController {
             // If this file cannot be written the worker may transcribe during a
             // live meeting (invariant #3). Never fail silently.
             Log.error("cannot write recording state: \(error.localizedDescription)")
-            notify("scribe: cannot signal the pipeline",
-                   "recording.json is unwritable — transcription may run during meetings.")
+            notify("Cannot signal the pipeline",
+                   "recording.json is not writable. Transcription can run during meetings.")
         }
     }
 
