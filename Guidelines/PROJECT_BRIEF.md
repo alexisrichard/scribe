@@ -78,7 +78,7 @@ Working end to end on this Mac, unattended:
 | 2026-09-22 | 35 min Teams call: **both tracks non-silent**, Me/Them from capture roles, calendar title and attendees |
 
 **Dev setup:** `cd pipeline && uv sync && ../scripts/link-onnxruntime.sh .venv`, then
-`.venv/bin/python -m pytest` (168 tests as of 2026-09-22). Without the link script,
+`.venv/bin/python -m pytest` (175 tests as of 2026-10-02). Without the link script,
 `import sherpa_onnx` fails in any fresh venv.
 
 **Deploying:** run `./bootstrap.sh` from a worktree that has *everything* merged. It installs

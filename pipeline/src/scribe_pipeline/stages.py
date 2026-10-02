@@ -185,7 +185,7 @@ def check(cfg: Config, job: Job) -> dict:
     """
     meta = job.meta()
     durations = (job.stage_result("probe") or {}).get("durations_s", {})
-    checked = {}
+    checked, loops = {}, {}
     for track in meta["tracks"]:
         role = track["role"]
         transcript = read_json(job.work / f"transcript-{role}.json")
@@ -196,7 +196,14 @@ def check(cfg: Config, job: Job) -> dict:
         if finding is not None:
             raise StageError(f"{role}: {quality.describe(finding)}")
         checked[role] = len(transcript["segments"])
-    return {"segments_checked": checked}
+        # A short local loop does not fail the job: merge tags its repeats
+        # and render omits them. Counted here so the omission is on record.
+        repeats = quality.find_loop_runs(transcript["segments"])
+        if repeats:
+            loops[role] = len(repeats)
+            log.warning("%s: %s has %d repeated loop lines, omitted from the note "
+                        "(kept in transcript.json with loop: true)", job.id, role, len(repeats))
+    return {"segments_checked": checked, **({"loop_lines": loops} if loops else {})}
 
 
 def _resolve_language(cfg: Config, job: Job, meta: dict) -> tuple[str, dict | None]:
@@ -356,9 +363,11 @@ def merge(cfg: Config, job: Job) -> dict:
     for track in meta["tracks"]:
         role = track["role"]
         transcript = read_json(job.work / f"transcript-{role}.json")
-        for segment in transcript["segments"]:
+        repeats = set(quality.find_loop_runs(transcript["segments"]))
+        for index, segment in enumerate(transcript["segments"]):
             for sentence in _split_sentences(segment):
-                merged.append({"role": role, "label": ROLE_LABELS[role], **sentence})
+                merged.append({"role": role, "label": ROLE_LABELS[role], **sentence,
+                               **({"loop": True} if index in repeats else {})})
 
     # Tag, do not drop: a suppressed line stays in transcript.json with
     # echo: true and is simply omitted from the note.
@@ -383,9 +392,11 @@ def merge(cfg: Config, job: Job) -> dict:
         turns = read_json(diarization_path)["turns"]
         labelled = label_segments(merged, turns)
 
+    looped = sum(1 for sentence in merged if sentence.get("loop"))
     atomic_write_json(job.work / "merged.json", {"segments": merged})
     return {"segments": len(merged), "diarize_labelled": labelled,
-            **({"echo_suppressed": echoed} if echoed else {})}
+            **({"echo_suppressed": echoed} if echoed else {}),
+            **({"loop_tagged": looped} if looped else {})}
 
 
 # --- 4b. echo ----------------------------------------------------------------
@@ -509,7 +520,7 @@ def render(cfg: Config, job: Job) -> dict:
     speakers_detected = None
     if (job.work / "diarization.json").exists():
         inferred = sorted({s["label"] for s in merged
-                           if (s.get("label") or "").startswith("S")})
+                           if (s.get("label") or "").startswith("S") and not s.get("loop")})
         speakers_detected = len(inferred) or None
 
     note_name, note_text = render_note(cfg, job, meta, merged, calendar,

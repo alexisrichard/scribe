@@ -113,6 +113,9 @@ def render_note(cfg: Config, job: Job, meta: dict, segments: list[dict],
         # utterance twice, once as Them and once as a garbled Me.
         if segment.get("echo"):
             continue
+        # A repeat inside a short whisper loop; the first copy is printed.
+        if segment.get("loop"):
+            continue
         stamp = f"[{hms(segment['start'])}]"
         if segment.get("label"):
             lines.append(f"{stamp} **{segment['label']}:** {text}")
