@@ -194,9 +194,13 @@ no icon, and banners showed a blank placeholder. NotificationCenter caches app
 info, and it keeps the blank icon after an icon is added. Measured on 2026-10-02
 with test copies: a new bundle ID at an old path showed blank, an old bundle ID
 at a new path showed blank, and a new ID at a new path showed the icon. The
-production app keeps its path, so its first banners after the deploy can still
-be blank. **VERIFY:** a log out and log in, which restarts NotificationCenter,
-clears that cache.
+production app keeps its path and bundle ID, and its banners stayed blank after
+the deploy. These did not help, each measured with a test banner on 2026-10-02:
+a new `CFBundleVersion` (1 → 2), a restart of the `NotificationCenter` process,
+and a restart of `usernoted`. LaunchServices resolves the new icon for
+`/Applications/ScribeCapture.app` correctly, so the stale copy is in a cache
+that those processes read. **VERIFY:** a restart of the Mac, which rebuilds the
+system IconServices store, shows the icon in banners.
 
 A "Don't Allow" answer sets the status to `denied`, and the log then says
 `suppressed: … status denied`. Change it in System Settings → Notifications →
