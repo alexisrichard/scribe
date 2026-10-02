@@ -638,3 +638,35 @@ heuristic — however well measured — has no business destroying transcript te
 **Rejected: acoustic echo cancellation** (subtracting the tap from the mic). It operates on the
 archived audio, so a mistake is permanent, and it buys nothing the transcript-level fix does
 not already deliver.
+
+---
+
+### D-26 — A short local loop is marked, not failed (2026-10-02)
+
+**Amends D-21's repetition tripwire.**
+
+Job `2026-10-01T135407Z-iyff0y` (2 h 56 min, Teams) went to `failed/` at `check`. The mic
+transcript had one local whisper loop: "Il t'a plu pour le chicha du charbon." ×5, then "Il t'a
+plu pour le charbon." ×8, back to back, 14 s in all. The **count** rule (a ≥5-word line ×8)
+had no span condition, so 0.1% of the audio blocked the other 2,314 segments. A NeverHack session
+had to read the work JSON directly to use the meeting.
+
+**What changed:**
+
+1. **count** now also needs the line to occupy ≥60 s, the same span line as **flood**. A job
+   fails only when a loop holds real time: ≥60 s of one line, or >20% of the audio (**coverage**,
+   unchanged).
+2. **A run of ≥3 identical ≥5-word lines back to back is marked.** The first copy stays. Merge
+   tags each later copy `loop: true`, and render omits it from the note. `transcript.json` keeps
+   every line — the D-25 rule: a heuristic does not delete transcript text.
+
+**Evidence:** on the 16 transcripts in `done/` (2026-09-28 to 2026-10-01), `find_loop_runs`
+marks nothing and `find_repetition` passes all of them. On iyff0y it marks 11 lines (4 + 7) and
+passes the job. The measured large-v3 loop (×45, 1231 s) still fails.
+
+**Accepted costs:**
+- A substantial line repeated 8 or more times, never 3 times back to back, and under 60 s in
+  total now publishes unmarked. The old code failed it. No such case is on record.
+- Matching is exact, as in `find_repetition`. An alternating loop (A B A B) or a punctuation
+  variant ("charbon." against "charbon") is not marked.
+

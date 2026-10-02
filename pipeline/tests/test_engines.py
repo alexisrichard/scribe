@@ -326,10 +326,80 @@ def test_repetition_allows_a_common_line_recurring_across_a_long_meeting():
     assert quality.find_repetition(segments, audio_duration_s=3237) is None
 
 
-def test_repetition_catches_a_short_meeting_loop_by_count():
-    """A loop in a short job may not cross the span threshold; count catches it."""
-    segments = loop_segments("la même phrase encore et encore", 9, 0.5)
-    assert quality.find_repetition(segments, audio_duration_s=3237) is not None
+def test_count_rule_fails_a_substantial_loop_that_occupies_a_minute():
+    """Below the flood count, a ≥5-word line ×8 still fails once it holds real time."""
+    segments = loop_segments("la même phrase encore et encore", 10, 8.0)   # 80 s
+    finding = quality.find_repetition(segments, audio_duration_s=3237)
+    assert finding is not None and finding["rule"] == "count"
+    assert finding["worst_line_span_s"] == 80.0
+
+
+def test_count_rule_span_boundary_is_one_minute():
+    line = "la même phrase encore et encore"
+    assert quality.find_repetition(loop_segments(line, 10, 5.9), audio_duration_s=3237) is None
+    finding = quality.find_repetition(loop_segments(line, 10, 6.0), audio_duration_s=3237)
+    assert finding is not None and finding["rule"] == "count"
+
+
+def test_a_frequent_short_line_cannot_hide_a_loop_that_holds_a_minute():
+    """Every line is judged: A ×20 at 0.5 s is the most repeated substantial
+    line, B ×10 at 8 s is the loop. 'Donc,' ×20 is the most repeated line of all."""
+    a = loop_segments("une phrase fréquente mais très courte", 20, 0.5)
+    b = [{**s, "start": s["start"] + 100, "end": s["end"] + 100}
+         for s in loop_segments("la boucle qui occupe une minute", 10, 8.0)]
+    donc = [{**s, "start": s["start"] + 300, "end": s["end"] + 300}
+            for s in loop_segments("Donc,", 20, 0.2)]
+    finding = quality.find_repetition(a + b + donc, audio_duration_s=10000)
+    assert finding is not None and finding["rule"] == "count"
+    assert finding["text"] == "la boucle qui occupe une minute"
+    assert finding["repeats"] == 10 and finding["worst_line_span_s"] == 80.0
+
+
+def test_loop_run_boundaries_three_lines_of_five_words():
+    """Exactly RUN_LENGTH copies of an exactly MIN_WORDS line is a run."""
+    assert quality.find_loop_runs(loop_segments("un deux trois quatre cinq", 3, 1.0)) == [1, 2]
+    assert quality.find_loop_runs(loop_segments("un deux trois quatre", 3, 1.0)) == []
+    assert quality.find_loop_runs(loop_segments("un deux trois quatre cinq", 2, 1.0)) == []
+
+
+def iyff0y_segments() -> list[dict]:
+    """The shape of job 2026-10-01T135407Z-iyff0y's mic track: one local whisper
+    loop (×5 then ×8, back to back, 14 s) inside 2,327 segments of real speech
+    in a 10,595 s meeting. The count rule sent the whole meeting to failed/."""
+    speech = [{"start": i * 4.0, "end": i * 4.0 + 3.0, "text": f"phrase réelle numéro {i}",
+               "words": []} for i in range(2314)]
+    loop = [{"start": 6588.92 + i, "end": 6589.92 + i,
+             "text": "Il t'a plu pour le chicha du charbon." if i < 5
+             else "Il t'a plu pour le charbon.", "words": []} for i in range(13)]
+    return speech[:1300] + loop + speech[1300:]
+
+
+def test_a_short_local_loop_does_not_fail_a_long_meeting():
+    segments = iyff0y_segments()
+    assert len(segments) == 2327
+    assert quality.find_repetition(segments, audio_duration_s=10595.029333) is None
+
+
+def test_a_short_local_loop_is_marked_keeping_the_first_copy():
+    segments = iyff0y_segments()
+    flagged = quality.find_loop_runs(segments)
+    assert len(flagged) == 4 + 7
+    assert 1300 not in flagged and 1305 not in flagged, "the first copy of each run stays"
+    assert {segments[i]["text"] for i in flagged} == {
+        "Il t'a plu pour le chicha du charbon.", "Il t'a plu pour le charbon."}
+
+
+def test_loop_runs_leave_real_repetition_alone():
+    """Short lines repeat in real speech ('Non. Non. Non.'); a substantial line
+    said twice in a row is ordinary ('C'est dur de s'arrêter.' ×2 in iyff0y)."""
+    assert quality.find_loop_runs(loop_segments("Non.", 4, 0.5)) == []
+    assert quality.find_loop_runs(loop_segments("C'est dur de s'arrêter vraiment.", 2, 2.0)) == []
+    scattered = []
+    for i in range(6):
+        scattered += [{"start": i * 2.0, "end": i * 2.0 + 1, "text": "une phrase qui revient souvent",
+                       "words": []},
+                      {"start": i * 2.0 + 1, "end": i * 2.0 + 2, "text": f"autre {i}", "words": []}]
+    assert quality.find_loop_runs(scattered) == []
 
 
 def test_repetition_survives_missing_duration():
@@ -410,6 +480,29 @@ def test_diarize_sits_between_check_and_merge():
     # Not a data dependency, a cost one: no point embedding a transcript that
     # the repetition tripwire is about to send to failed/.
     assert names.index("check") < names.index("diarize")
+
+
+def test_check_publishes_a_job_with_a_short_loop_and_render_omits_the_repeats(cfg: Config):
+    """End to end for iyff0y: check passes and records the omission, merge tags
+    the repeats without deleting them, and the note prints each line once."""
+    from scribe_pipeline.render import render_note
+
+    job = make_job(cfg)
+    write_transcript(job, "mic", iyff0y_segments())
+    write_transcript(job, "sys", [])
+    result = stages.check(cfg, job)
+    assert result["segments_checked"] == {"mic": 2327, "sys": 0}
+    assert result["loop_lines"] == {"mic": 11}
+
+    stages.merge(cfg, job)
+    merged = json.loads((job.work / "merged.json").read_text())["segments"]
+    assert len(merged) == 2327, "nothing is deleted from transcript.json"
+    assert sum(1 for s in merged if s.get("loop")) == 11
+
+    _, note = render_note(cfg, job, job.meta(), merged, None)
+    assert note.count("Il t'a plu pour le charbon.") == 1
+    assert note.count("Il t'a plu pour le chicha du charbon.") == 1
+    assert "phrase réelle numéro 2313" in note
 
 
 def test_check_passes_a_clean_transcript(cfg: Config):
