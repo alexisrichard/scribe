@@ -16,8 +16,8 @@ Three rules, because one shape of loop does not cover the failure:
   segmentation is fine enough that discourse markers become standalone
   identical segments — the calibration meeting has "Donc," 24 times — so count
   alone puts a clean meeting one occurrence away from failed/.
-* **count** — a substantial line (≥5 words) repeated ≥8 times. Catches a loop
-  that does not dominate the timeline.
+* **count** — a substantial line (≥5 words) repeated ≥8 times *and* occupying
+  at least a minute. Catches a loop that does not dominate the timeline.
 * **coverage** — repeated lines occupying more than a fifth of the meeting,
   whatever their length.
 
@@ -39,6 +39,15 @@ Loops, all must fail:
 
 Span is what separates the classes — two orders of magnitude, with ≥10× margin
 on both sides of the 60 s line. Count alone does not separate them.
+
+A short local loop is not a failed job. Job `2026-10-01T135407Z-iyff0y` (2 h 56
+min, Teams) had one hiccup: "Il t'a plu pour le chicha du charbon." ×5 and then
+"Il t'a plu pour le charbon." ×8, back to back, 14 s in all. The count rule
+without a span condition sent the whole meeting to failed/ for 0.1% of its
+audio. Such a run is now *marked* instead: `find_loop_runs` names every copy
+after the first in a run of ≥3 identical ≥5-word lines back to back, and merge
+tags those copies `loop: true` so render omits them. Nothing is deleted from
+transcript.json (the D-25 rule for heuristics).
 """
 
 from __future__ import annotations
@@ -48,12 +57,17 @@ from collections import Counter
 # A line must be this long before a mere handful of repeats is suspicious.
 # Short lines genuinely recur in speech: "d'accord", "oui oui", "voilà".
 MIN_WORDS = 5
-# A substantial line repeating this often is a loop at any duration.
+# A substantial line repeating this often is a loop — when it also occupies
+# LOOP_SPAN_S. A shorter run is marked by `find_loop_runs`, not failed.
 MAX_REPEATS = 8
 # A flood is many repeats AND real time occupied. Real speech reaches 26
 # identical lines in an hour (measured); it does not spend a minute on them.
 FLOOD_REPEATS = 25
-FLOOD_SPAN_S = 60.0
+# The time one line must occupy before it fails a job, for both rules above.
+LOOP_SPAN_S = 60.0
+# This many identical substantial lines back to back is a local loop: real
+# speech does not say the same five-word sentence three times in a row.
+RUN_LENGTH = 3
 # Or: this share of the meeting's timeline occupied by repeated lines. Set well
 # above the measured false-positive case (7.5%) and well below the real one (38%).
 MAX_SPAN_FRACTION = 0.20
@@ -71,32 +85,33 @@ def find_repetition(segments: list[dict], audio_duration_s: float) -> dict | Non
     if not repeated:
         return None
 
-    span = sum(
-        segment["end"] - segment["start"]
-        for segment in segments
-        if segment.get("text", "").strip() in repeated
-    )
+    line_spans = Counter()
+    for segment in segments:
+        text = segment.get("text", "").strip()
+        if text in repeated:
+            line_spans[text] += segment["end"] - segment["start"]
+    span = sum(line_spans.values())
     fraction = span / audio_duration_s if audio_duration_s > 0 else 0.0
-    worst_text, worst_count = max(repeated.items(), key=lambda item: item[1])
-    substantial = max(
-        ((text, n) for text, n in repeated.items() if len(text.split()) >= MIN_WORDS),
-        key=lambda item: item[1], default=(None, 0),
-    )
 
-    worst_span = sum(
-        segment["end"] - segment["start"]
-        for segment in segments
-        if segment.get("text", "").strip() == worst_text
-    )
-    if worst_count >= FLOOD_REPEATS and worst_span >= FLOOD_SPAN_S:
+    # Every line is judged, not only the most repeated one: a frequent short
+    # line must not hide a less frequent one that holds a minute of the audio.
+    def worst(min_repeats: int, min_words: int) -> tuple[str, int, float] | None:
+        hits = [(text, n, line_spans[text]) for text, n in repeated.items()
+                if n >= min_repeats and len(text.split()) >= min_words
+                and line_spans[text] >= LOOP_SPAN_S]
+        return max(hits, key=lambda hit: (hit[1], hit[2]), default=None)
+
+    if hit := worst(FLOOD_REPEATS, 0):
         rule = "flood"
-    elif substantial[1] >= MAX_REPEATS:
+    elif hit := worst(MAX_REPEATS, MIN_WORDS):
         rule = "count"
-        worst_text, worst_count = substantial
     elif fraction > MAX_SPAN_FRACTION:
         rule = "coverage"
+        top = max(repeated, key=repeated.get)
+        hit = (top, repeated[top], line_spans[top])
     else:
         return None
+    worst_text, worst_count, worst_span = hit
 
     return {
         "rule": rule,
@@ -107,6 +122,27 @@ def find_repetition(segments: list[dict], audio_duration_s: float) -> dict | Non
         "span_fraction": round(fraction, 4),
         "distinct_repeated_lines": len(repeated),
     }
+
+
+def find_loop_runs(segments: list[dict]) -> list[int]:
+    """Indices of the segments that repeat a local loop's first line.
+
+    A run is `RUN_LENGTH` or more consecutive segments with identical text of
+    at least `MIN_WORDS` words. The first segment of a run is real content or
+    the best guess at it, so it is not returned; every later copy is.
+    """
+    flagged: list[int] = []
+    run_start = 0
+    for index in range(1, len(segments) + 1):
+        if (index < len(segments)
+                and segments[index].get("text", "").strip()
+                == segments[run_start].get("text", "").strip()):
+            continue
+        text = segments[run_start].get("text", "").strip()
+        if index - run_start >= RUN_LENGTH and len(text.split()) >= MIN_WORDS:
+            flagged.extend(range(run_start + 1, index))
+        run_start = index
+    return flagged
 
 
 def describe(finding: dict) -> str:

@@ -102,10 +102,16 @@ tested; switch with one config line, then re-run `bootstrap.sh` to provision its
 ### 3c. check — repetition tripwire (D-21)
 
 Its own stage, engine-independent. `quality.find_repetition` sends the job to `failed/` on any of:
-a line repeated ≥25 times (**flood** — catches "Sous-titrage Société Radio-Canada" and bare
-"Merci." loops, too short for a word-count rule); a ≥5-word line repeated ≥8 times (**count**);
-or repeated lines covering >20% of the audio (**coverage**). Thresholds sit above the measured
-false-positive case (genuine backchannel, 7.5%) and below the real loop (38%).
+a line repeated ≥25 times and occupying ≥60 s (**flood** — catches "Sous-titrage Société
+Radio-Canada" and bare "Merci." loops, too short for a word-count rule); a ≥5-word line repeated
+≥8 times and occupying ≥60 s (**count**); or repeated lines covering >20% of the audio
+(**coverage**). Thresholds sit above the measured false-positive case (genuine backchannel, 7.5%)
+and below the real loop (38%).
+
+A shorter local loop does not fail the job (D-26). `quality.find_loop_runs` finds ≥3 identical
+≥5-word lines back to back; the first copy stays, and merge tags every later copy `loop: true`.
+Render omits tagged lines from the note; `transcript.json` keeps them. The stage result records
+the count as `loop_lines`, and the worker log has a warning.
 
 A separate stage on purpose: a job whose `transcribe` completed under the pre-D-21 code resumes
 *past* transcribe, and a stage name absent from every existing `progress.json` runs exactly once
