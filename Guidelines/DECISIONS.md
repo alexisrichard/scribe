@@ -670,3 +670,99 @@ passes the job. The measured large-v3 loop (×45, 1231 s) still fails.
 - Matching is exact, as in `find_repetition`. An alternating loop (A B A B) or a punctuation
   variant ("charbon." against "charbon") is not marked.
 
+---
+
+### D-27 — A calendar match needs coverage, not only the largest overlap (2026-11-05)
+
+**Amends Spec 02, stage 5.**
+
+Job `2026-11-03T142928Z-qpneio` (14:29:28Z to 15:02:27Z) published under the 15:00Z to 15:30Z
+event. The true event is the one at 14:00Z to 14:30Z. The meeting started late and ran into the
+next slot. Both events overlap the recording: the wrong one by 147 s and the true one by 32 s.
+The matcher took the largest overlap, and 32 s is below 80% of 147 s, so the near-equal rule did
+not apply. The true event has the smaller overlap, so no overlap ranking
+can find it.
+
+**What changed:** the top event must cover at least 25% of the shorter span, event or recording.
+Below that, `calendar.candidates` lists every event that `scribe-cal` returned, including an
+event that ended inside the 5-minute slack. The note is untitled and carries
+`calendar_candidates`. The near-equal rule and the no-overlap result do not change.
+
+**Why the shorter span:** a 15-minute slot can hold a 68-minute meeting, and a 17-minute recording
+can sit in a 60-minute slot. Coverage of the recording alone, or of the event alone, marks both as
+weak.
+
+**Evidence:** a replay on all 107 archived jobs against the calendar, of which 75 overlap an
+event. The lowest coverages are 0.07 (twice, the 2026-09-21 onboarding against an unrelated event)
+and 0.08 (this job). The next is 0.34. The lowest coverage that a transcript confirms is 0.36:
+job `2026-10-06T065436Z-lxhr22` repeats its event's topic word 17 times. The floor sits inside
+that gap. The replay used
+only start and end times, so it does not prove each match above the floor. In the replay,
+`2026-11-02T144920Z-dje1q1` at 0.34 keeps its title and is unconfirmed.
+
+**Rejected:** preferring the event that holds the recording start. It gives the right answer here,
+but a recording that starts one minute before the next meeting then takes the previous event.
+
+**Accepted costs:**
+- A true match below 25% loses its title and shows as a candidate. Treatment resolves it by hand.
+- A very short event can still pass. A 5-minute event at the tail of this recording covers 0.49.
+  No such case is on record.
+- `JobWriter.swift` has the same gate, because enrich uses a calendar in `meta.json` as it stands.
+  The daemon lookup has failed on all 99 logged jobs, so that path does not run today.
+
+---
+
+### D-28 — Word count settles a narrow language probe (2026-11-05)
+
+**Amends D-20. D-10 stands: the pin is measured, never left to whisper.**
+
+Job `2026-11-05T082712Z-9ybzc5` is an English call that published as `language: fr`. Whisper
+`-l fr` then translated the speech into French. The cause is a chain:
+
+1. The daemon writes `language: fr`, `language_source: default` on every job.
+2. Detection measured en 0.779 against fr 0.764 on `sys`, and en 0.776 against fr 0.755 on `mic`.
+   English led on both tracks, but the margins are below `MIN_MARGIN` (0.06).
+3. Fail-open kept the default, with one INFO log line and no mark on the note.
+4. `-l fr` forces the French language token on the decoder. `translate` is false in
+   `whisper-mic-raw.json`. On the same 30 s of `mic.wav`, `-l en` gives the English sentence that
+   `sys` has, and `-l fr` gives a French translation of it with garbled words.
+
+**Second effect, on D-25.** The garbled **Me** lines are not Alexis. They are the far end's voice
+from the speakers, on the mic track. D-25 compares text, so a French echo does not match its
+English `sys` line, and it publishes as **Me**. A wrong language therefore also breaks echo
+suppression.
+
+**Why the margin failed.** French speech collapses in the en locale (mostly under 0.4, with one
+outlier at 0.70). English speech does not collapse in the fr locale (0.64 to 0.76), so a real
+English meeting can miss 0.06.
+Three earlier jobs missed it on `sys`, and `mic` rescued them. This job is the first where both
+tracks missed.
+
+**What changed:**
+
+1. A winner below the margin is accepted when it has at least 100 words and 1.25 times the words
+   of every other language. Two independent signals must agree: higher confidence and more words.
+   The floors do not change. A language that leads on words only is refused.
+2. When detection gives no answer on any track, the note carries `language_uncertain: true` and
+   the log line is a warning. The default is a guess, and D-20 says never a silent guess.
+3. `_resolve_language` writes `meta.json` before `language.json`. In the old order, a crash
+   between the two left `meta.json` on the old pin for good.
+
+**Evidence:** `pipeline/tests/fixtures/language-scores.json` holds all 108 probes from
+`worker.log` (96 jobs). The en/fr word ratio is at most 0.77 on French meetings (88 probes) and at
+least 1.36 on English meetings (11 probes). The new rule changes five probes, all on English
+meetings, and contradicts none. The smallest winner it decides has 101 words. This is consistency,
+not accuracy against a human label: `meeting` in the fixture is the verdict of the old rule, plus
+this job. Only this job and one 3-minute job with no words ever kept the default.
+
+A replay of this job with the fix, on the real audio, in an isolated config: detection pins `en`
+from `sys`, French **Me** lines go from 200 to 0 (word-marker count), and suppressed echoes go
+from 60 to 99.
+
+**Rejected for now:** the whisper-based probe that D-21 calls the real fix. The word count solves
+the measured failure with no new call into whisper. Revisit it if a probe appears in the gap
+between 0.77 and 1.36.
+
+**Accepted cost:** n=11 for English meetings. All are English against French. A third configured
+locale has no data.
+

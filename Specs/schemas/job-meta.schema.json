@@ -118,7 +118,7 @@
         "object",
         "null"
       ],
-      "description": "Null when no event matched. Ambiguous matches attach all candidates rather than guessing (Spec 02, stage 6).",
+      "description": "Null when no event matched. Ambiguous matches attach all candidates rather than guessing (Spec 02, stage 5).",
       "properties": {
         "event_id": {
           "type": "string"

@@ -94,6 +94,11 @@ the SpeechAnalyzer locale models for both engines, and macOS 26 remains a hard r
 on a whisper-only machine. Detection fails *open* to the configured default, so a missing model
 degrades quality silently — which is why bootstrap fetches them unconditionally.
 
+A winner must clear the 0.62 floor. It must lead by 0.06, or lead on confidence and have at least
+100 words and 1.25 times the words of every other language (D-28). When no track gives an answer, the default stands and the note
+carries `language_uncertain: true`. **This default matters:** whisper forced to a wrong language
+translates the speech, and the translated text then defeats the echo match of D-25.
+
 **Alternative — `apple` (D-17):** `scribe-transcribe --audio <track> --locale <pinned>
 --glossary <file> --output <json>`, wrapping `SpeechAnalyzer`. Locale pinned, glossary via
 `contextualStrings` (measured ineffective on real audio, D-18), ~133× realtime. Retained and
@@ -139,7 +144,9 @@ Cross-talk bleed (see ARCHITECTURE.md) remains out of scope until observed.
 ### 5. enrich
 `scribe-cal --from <start-5min> --to <end+5min>`; events scored by overlap with the job
 window. Clear winner → attached; runner-up within 80 % of the winner → **all candidates
-attached instead, no silent guessing**. Calendar denied/absent → `calendar: null`, note
+attached instead, no silent guessing**. A winner that covers under 25 % of the shorter span,
+event or recording, is not a match either: every event in the window becomes a candidate
+(D-27). Calendar denied/absent → `calendar: null`, note
 renders untitled (verified). For `source: "mac"`, a calendar object already present in meta
 is used as-is.
 
