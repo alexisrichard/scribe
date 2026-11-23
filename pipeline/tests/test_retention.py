@@ -1,6 +1,7 @@
 """Retention: dry-run by default, audio only, text is forever."""
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from scribe_pipeline.retention import expired_audio, run_retention
@@ -16,8 +17,9 @@ def seed_archive(cfg, job_id: str, with_audio: bool = True) -> Path:
     return job_dir
 
 
-OLD = "2026-01-05T100000Z-oldold"    # far beyond 90 days from 2026-07-27
-RECENT = "2026-07-20T100000Z-recent"
+OLD = "2026-01-05T100000Z-oldold"    # beyond 90 days from any date this test runs
+# Relative to now: a fixed date expires and fails this test 90 days later.
+RECENT = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H%M%SZ") + "-recent"
 
 
 class TestRetention:

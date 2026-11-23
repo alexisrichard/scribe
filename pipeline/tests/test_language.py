@@ -8,7 +8,7 @@ import pytest
 from tests.conftest import make_job
 
 import scribe_pipeline.language as language_mod
-from scribe_pipeline.language import LanguageDetectionError, detect_language
+from scribe_pipeline.language import LanguageDetectionError, choose_language, detect_language
 from scribe_pipeline.util import ToolError
 
 
@@ -90,6 +90,65 @@ class TestDetectLanguage:
             detect_language(cfg, audio)
 
 
+class TestRealProbeScores:
+    """Every probe in worker.log to 2026-11-05, as detect_language scored it."""
+
+    PROBES = json.loads((Path(__file__).parent / "fixtures/language-scores.json").read_text())
+
+    @staticmethod
+    def _verdict(scores):
+        try:
+            return choose_language(scores)
+        except LanguageDetectionError:
+            return None
+
+    def test_every_probe_replays_to_its_recorded_verdict(self):
+        changed = [p["job"] for p in self.PROBES if self._verdict(p["scores"]) != p["verdict"]]
+        assert changed == []
+
+    def test_accepted_verdicts_agree_with_the_meeting(self):
+        # `meeting` is the old rule's verdict, plus the 2026-11-05 job (D-28). So this
+        # is consistency across 108 probes, not accuracy against a human label.
+        accepted = [p for p in self.PROBES if p["verdict"]]
+        assert len(accepted) == 99
+        assert [p["job"] for p in accepted if p["verdict"] != p["meeting"]] == []
+
+    def test_english_job_of_2026_11_05_is_decided_on_both_tracks(self):
+        probes = [p for p in self.PROBES if p["job"] == "2026-11-05T082712Z-9ybzc5"]
+        assert [(p["track"], self._verdict(p["scores"])) for p in probes] == [
+            ("sys", "en"), ("mic", "en")]
+
+    def test_word_lead_needs_the_confidence_lead_too(self):
+        # More words on a lower confidence is not agreement.
+        scores = {"fr": {"mean_confidence": 0.78, "words": 200},
+                  "en": {"mean_confidence": 0.77, "words": 300}}
+        with pytest.raises(LanguageDetectionError, match="no clear winner"):
+            choose_language(scores)
+
+    def test_word_lead_needs_a_strict_confidence_lead(self):
+        scores = {"fr": {"mean_confidence": 0.77, "words": 500},
+                  "en": {"mean_confidence": 0.77, "words": 100}}
+        with pytest.raises(LanguageDetectionError, match="no clear winner"):
+            choose_language(scores)
+
+    def test_word_lead_needs_enough_words(self):
+        scores = {"fr": {"mean_confidence": 0.72, "words": 25},
+                  "en": {"mean_confidence": 0.71, "words": 20}}
+        with pytest.raises(LanguageDetectionError, match="no clear winner"):
+            choose_language(scores)
+
+    def test_word_lead_is_measured_against_every_other_language(self):
+        scores = {"fr": {"mean_confidence": 0.75, "words": 130},
+                  "en": {"mean_confidence": 0.74, "words": 100},
+                  "es": {"mean_confidence": 0.70, "words": 400}}
+        with pytest.raises(LanguageDetectionError, match="no clear winner"):
+            choose_language(scores)
+
+    def test_thin_probes_stay_inconclusive(self):
+        assert self._verdict({"fr": {"mean_confidence": 0.911, "words": 23},
+                              "en": {"mean_confidence": 0.193, "words": 14}}) is None
+
+
 class TestTimeSource:
     def test_render_surfaces_non_exact_time_source(self, cfg):
         from scribe_pipeline.render import render_note
@@ -155,6 +214,63 @@ class TestTranscribeLanguageResolution:
         language, detected = stages._resolve_language(cfg, job, job.meta())
         assert language == "fr" and detected is None      # configured default stands
         assert job.meta()["language_source"] == "default"  # meta untouched
+
+    def _rendered_note(self, cfg, job, monkeypatch):
+        """Runs the real transcribe and render stages, with the engine stubbed."""
+        import scribe_pipeline.stages as stages
+
+        def fake_engine(cfg, audio, *, out, **kwargs):
+            result = {"engine": "stub", "segments": [], "elapsed_s": 0.0}
+            out.write_text(json.dumps(result))
+            return result
+
+        monkeypatch.setattr(stages.engines, "transcribe_track", fake_engine)
+        job.mark_stage("transcribe", **stages.transcribe(cfg, job))
+        (job.work / "merged.json").write_text(json.dumps({"segments": []}))
+        (job.work / "calendar.json").write_text(json.dumps({"calendar": None}))
+        stages.render(cfg, job)
+        return (job.work / "note.md").read_text()
+
+    def test_inconclusive_default_is_marked_on_the_note(self, cfg, monkeypatch):
+        def refuse(c, path):
+            raise LanguageDetectionError("no clear winner")
+        monkeypatch.setattr(language_mod, "detect_language", refuse)
+        job = self._job(cfg)
+        job.work.mkdir(exist_ok=True)
+        assert "language_uncertain: true" in self._rendered_note(cfg, job, monkeypatch)
+
+    def test_confirmed_default_is_not_marked(self, cfg, monkeypatch):
+        # fr confirmed on an fr default: meta keeps language_source "default".
+        monkeypatch.setattr(language_mod, "detect_language", lambda c, path: ("fr", {}))
+        job = self._job(cfg)
+        job.work.mkdir(exist_ok=True)
+        assert "language_uncertain" not in self._rendered_note(cfg, job, monkeypatch)
+
+    def test_user_pin_is_not_marked(self, cfg, monkeypatch):
+        job = self._job(cfg, language_source="user")
+        job.work.mkdir(exist_ok=True)
+        assert "language_uncertain" not in self._rendered_note(cfg, job, monkeypatch)
+
+    def test_crash_between_the_two_writes_keeps_meta_and_pin_equal(self, cfg, monkeypatch):
+        import scribe_pipeline.stages as stages
+
+        real_write = stages.atomic_write_json
+
+        def crash_on_cache(path, data):
+            if path.name == "language.json":
+                raise OSError("disk full")
+            real_write(path, data)
+
+        monkeypatch.setattr(language_mod, "detect_language", lambda c, path: ("en", {}))
+        monkeypatch.setattr(stages, "atomic_write_json", crash_on_cache)
+        job = self._job(cfg)
+        job.work.mkdir(exist_ok=True)
+        with pytest.raises(OSError):
+            stages._resolve_language(cfg, job, job.meta())
+        assert job.meta()["language"] == "en"
+
+        monkeypatch.setattr(stages, "atomic_write_json", real_write)
+        assert stages._resolve_language(cfg, job, job.meta())[0] == "en"
 
     def test_falls_back_to_other_track_when_first_is_inconclusive(self, cfg, monkeypatch):
         import scribe_pipeline.stages as stages

@@ -30,7 +30,8 @@ def _yaml_str(value: str) -> str:
 
 
 def render_note(cfg: Config, job: Job, meta: dict, segments: list[dict],
-                calendar: dict | None, speakers_detected: int | None = None) -> tuple[str, str]:
+                calendar: dict | None, speakers_detected: int | None = None,
+                language_uncertain: bool = False) -> tuple[str, str]:
     """Returns (note filename, note text)."""
     started = parse_iso(meta["started_at"]).astimezone()
     ended = parse_iso(meta["ended_at"]).astimezone()
@@ -72,6 +73,10 @@ def render_note(cfg: Config, job: Job, meta: dict, segments: list[dict],
     if calendar and calendar.get("organiser"):
         lines.append(f"organiser: {_yaml_str(calendar['organiser'])}")
     lines.append(f"language: {meta['language']}")
+    if language_uncertain:
+        # Detection gave no answer, so this is the configured default. Whisper
+        # translates into a wrong pinned language (D-28). Treatment must know.
+        lines.append("language_uncertain: true")
     if meta.get("time_source") and meta["time_source"] != "exact":
         # Phone exports carry export time, not recording time — tell treatment
         # the date/time above may be hours off.
@@ -90,8 +95,8 @@ def render_note(cfg: Config, job: Job, meta: dict, segments: list[dict],
     if calendar and calendar.get("event_id"):
         lines.append(f"calendar_event: {_yaml_str(calendar['event_id'])}")
     if candidates:
-        # Several events overlapped almost equally — surface all of them rather
-        # than guessing (Spec 02, stage 6). The human picks.
+        # Timing does not settle the match — surface every event rather than
+        # guessing (Spec 02, stage 5). The human picks.
         lines.append("calendar_candidates:")
         for candidate in candidates:
             label = candidate.get("title") or candidate.get("event_id") or "?"

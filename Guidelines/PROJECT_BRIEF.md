@@ -61,7 +61,7 @@ Working end to end on this Mac, unattended:
 - **Pipeline worker** — launchd agent, verified on real French and English meetings.
   whisper.cpp `large-v3-turbo` with VAD and a repetition tripwire (D-21, engine selectable —
   Apple SpeechAnalyzer retained behind one config line), measured language detection with a
-  confidence floor (D-20), single-track diarization (per-sentence embeddings + k-means, D-21),
+  confidence floor and word-count check (D-20, D-28), single-track diarization (per-sentence embeddings + k-means, D-21),
   crosstalk suppression for dual-track jobs (D-25), checksum-verified Opus archive, retention
   with dry-run default. It drains by itself: on 2026-09-22 a job was picked up 6 s after the
   recording stopped and published 2 min 21 s later, unprompted.
@@ -78,12 +78,16 @@ Working end to end on this Mac, unattended:
 | 2026-09-22 | 35 min Teams call: **both tracks non-silent**, Me/Them from capture roles, calendar title and attendees |
 
 **Dev setup:** `cd pipeline && uv sync && ../scripts/link-onnxruntime.sh .venv`, then
-`.venv/bin/python -m pytest` (175 tests as of 2026-10-02). Without the link script,
+`.venv/bin/python -m pytest` (196 tests as of 2026-11-05). Without the link script,
 `import sherpa_onnx` fails in any fresh venv.
 
 **Deploying:** run `./bootstrap.sh` from a worktree that has *everything* merged. It installs
 whatever worktree it is run from, wholesale — see the convention in `CLAUDE.md` and the
 one-line staleness check there. Everything is on `main` as of 2026-09-22; keep it that way.
+
+**2026-11-05:** two defects fixed on a branch, from a treatment of eight meetings. A calendar match
+now needs 25 % coverage (D-27). A narrow language probe is settled by word count, and a language
+guess is marked on the note (D-28). Published notes keep their old content.
 
 ### Definition of done — what is left
 

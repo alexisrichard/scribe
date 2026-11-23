@@ -125,8 +125,8 @@ def transcribe(cfg: Config, job: Job) -> dict:
 
     When meta says the language is only the configured DEFAULT (the capture
     daemon cannot know what language a meeting will be in), run the measured
-    detection first (D-20) and pin the winner. Still never a guess: if detection
-    is not confident, the configured default stands.
+    detection first (D-20) and pin the winner. If detection gives no answer, the
+    configured default stands and the note says so (D-28).
     """
     meta = job.meta()
     job.work.mkdir(exist_ok=True)
@@ -217,7 +217,8 @@ def _resolve_language(cfg: Config, job: Job, meta: dict) -> tuple[str, dict | No
       resumed job cannot re-detect and end up transcribing its two tracks in
       different languages.
     * **Fail-open** — detection is an enhancer. Any failure keeps the configured
-      default; a job must never land in failed/ because a probe broke.
+      default; a job must never land in failed/ because a probe broke. The
+      default is then a guess, so render marks the note `language_uncertain`.
     * **Durable** — a confident detection is written back into meta.json, so the
       archived record agrees with the archived transcript.
     """
@@ -252,16 +253,19 @@ def _resolve_language(cfg: Config, job: Job, meta: dict) -> tuple[str, dict | No
                 log.warning("%s: detection failed on %s (%s)", job.id, track["role"], e)
         if detected is None:
             language = meta["language"]
-            log.info("%s: keeping configured default %s", job.id, language)
+            log.warning("%s: detection gave no answer on any track, keeping configured "
+                        "default %s; the note is marked language_uncertain", job.id, language)
 
-    atomic_write_json(cached_path, {"language": language, "detected": detected})
-
+    # meta.json first: a resume after this write skips detection and reads the new
+    # pin. In the other order, a resume returns from the cache and never re-pins.
     if detected is not None and language != meta["language"]:
         # Re-pin the durable record too, or archive/meta.json permanently
         # contradicts archive/transcript.json and the vault note.
         updated = {**meta, "language": language, "language_source": "detected"}
         atomic_write_json(job.meta_path, updated)
         log.info("%s: meta.json re-pinned to %s", job.id, language)
+
+    atomic_write_json(cached_path, {"language": language, "detected": detected})
     return language, detected
 
 
@@ -440,7 +444,7 @@ def suppress_echo(cfg: Config, job: Job) -> dict:
 def enrich(cfg: Config, job: Job) -> dict:
     """Calendar lookup via scribe-cal. Absence of calendar access is not a
     failure — the note still renders, untitled. Ambiguous overlap attaches all
-    candidates rather than guessing (Spec 02 stage 6)."""
+    candidates rather than guessing (Spec 02 stage 5)."""
     meta = job.meta()
     started = parse_iso(meta["started_at"])
     ended = parse_iso(meta["ended_at"])
@@ -453,6 +457,12 @@ def enrich(cfg: Config, job: Job) -> dict:
 
     atomic_write_json(job.work / "calendar.json", {"calendar": calendar})
     return {"source": source, "matched": bool(calendar and calendar.get("event_id"))}
+
+
+# An event must cover this share of the shorter span, event or recording, to
+# count as a match (D-27). The lowest coverages on 75 real jobs are 0.07 to 0.08
+# and are wrong. The lowest coverage that a transcript confirms is 0.36.
+MIN_MATCH_COVERAGE = 0.25
 
 
 def _lookup_calendar(cfg: Config, started, ended) -> dict | None:
@@ -472,15 +482,21 @@ def _lookup_calendar(cfg: Config, started, ended) -> dict | None:
     scored = []
     for event in events:
         overlap = _overlap_s(parse_iso(event["start"]), parse_iso(event["end"]), started, ended)
-        if overlap > 0:
-            scored.append((overlap, event))
-    if not scored:
+        scored.append((overlap, event))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    if not scored or scored[0][0] <= 0:
         return None
 
-    scored.sort(key=lambda pair: pair[0], reverse=True)
     top_overlap, top = scored[0]
     if len(scored) > 1 and scored[1][0] >= 0.8 * top_overlap:
         # Two events cover this meeting almost equally — do not guess silently.
+        return {"candidates": [event for overlap, event in scored if overlap > 0]}
+    event_span = (parse_iso(top["end"]) - parse_iso(top["start"])).total_seconds()
+    shorter_span = min(event_span, (ended - started).total_seconds())
+    if top_overlap < MIN_MATCH_COVERAGE * shorter_span:
+        # The event touches only one edge of the recording. A meeting that overruns
+        # into the next slot does this, and the true event can overlap even less.
+        # Timing cannot decide, so list every event in the lookup window.
         return {"candidates": [event for _, event in scored]}
     return {
         "event_id": top["event_id"],
@@ -514,6 +530,10 @@ def render(cfg: Config, job: Job) -> dict:
     # was actually used, not what the capture side guessed.
     meta = {**meta, "language": transcribe_result.get("language", meta["language"])}
 
+    # Detection ran on a default and no track gave an answer: the pin is a guess.
+    language_uncertain = (meta.get("language_source") == "default"
+                          and not transcribe_result.get("detected"))
+
     # speakers_detected reports MACHINE-INFERRED speakers only. Dual-track
     # Me/Them labels are ground truth from the capture roles, not inference —
     # reporting them here would imply diarization ran when it did not.
@@ -524,7 +544,8 @@ def render(cfg: Config, job: Job) -> dict:
         speakers_detected = len(inferred) or None
 
     note_name, note_text = render_note(cfg, job, meta, merged, calendar,
-                                       speakers_detected=speakers_detected)
+                                       speakers_detected=speakers_detected,
+                                       language_uncertain=language_uncertain)
     (job.work / "note.md").write_text(note_text, encoding="utf-8")
     atomic_write_json(job.work / "transcript.json",
                       render_transcript_json(job, meta, merged, locale, engine))

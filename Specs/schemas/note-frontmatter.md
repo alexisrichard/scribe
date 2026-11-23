@@ -19,6 +19,7 @@ attendees:
   - Marc Lefèvre
 organiser: Claire Dubois
 language: fr
+language_uncertain: true   # only when detection gave no answer (D-28)
 source: mac            # mac | usb
 trigger_app: zoom.us   # mac only
 job_id: 2026-08-14T093012Z-a1b2c3
@@ -30,7 +31,8 @@ tags: [meeting]
 ---
 ```
 
-When several calendar events overlap the recording near-equally, the pipeline does not guess:
+When several calendar events overlap the recording near-equally, or the best event covers under
+25 % of the shorter span (D-27), the pipeline does not guess:
 `title`, `calendar_event`, `attendees`, and `organiser` are omitted and the candidates are
 attached for the human to resolve:
 
@@ -52,6 +54,9 @@ calendar_candidates:
 - **`audio` / `transcript_json`** are paths relative to the archive root, not absolute. The
   archive may move (external SSD, new Mac); absolute paths in hundreds of notes would rot.
 - **`language`** is what was actually used for transcription, copied from `meta.json`.
+- **`language_uncertain`** is `true` when the language is the configured default because
+  detection gave no answer on any track. If the pin is wrong, whisper translates the speech
+  (D-28). The field is omitted otherwise.
 
 ## Body format
 

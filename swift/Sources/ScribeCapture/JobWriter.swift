@@ -179,7 +179,8 @@ enum CalendarLookup {
         }
 
         // Overlap scoring mirrors the pipeline's enrich stage: a clear winner is
-        // attached, near-ties attach all candidates rather than guessing.
+        // attached, near-ties and low coverage (D-27) attach candidates rather
+        // than guessing.
         let scored = events.compactMap { event -> (Double, [String: Any])? in
             guard let start = parse(event["start"] as? String),
                   let end = parse(event["end"] as? String) else { return nil }
@@ -190,6 +191,10 @@ enum CalendarLookup {
         guard let (topOverlap, top) = scored.first else { return nil }
         if scored.count > 1, scored[1].0 >= 0.8 * topOverlap {
             return ["candidates": scored.map { $0.1 }]
+        }
+        if let start = parse(top["start"] as? String), let end = parse(top["end"] as? String),
+           topOverlap < 0.25 * min(end.timeIntervalSince(start), to.timeIntervalSince(from)) {
+            return ["candidates": events]
         }
         var calendar: [String: Any] = [:]
         calendar["event_id"] = top["event_id"]

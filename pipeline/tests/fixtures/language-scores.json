@@ -1,0 +1,1730 @@
+[
+{
+"job": "2026-09-21T075545Z-9caclp",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.0,
+"words": 0
+},
+"en": {
+"mean_confidence": 0.0,
+"words": 0
+}
+},
+"verdict": null
+},
+{
+"job": "2026-09-21T075545Z-9caclp",
+"track": "mic",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.915,
+"words": 273
+},
+"en": {
+"mean_confidence": 0.0,
+"words": 0
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-21T153153Z-e91fqv",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.843,
+"words": 401
+},
+"en": {
+"mean_confidence": 0.479,
+"words": 1
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-22T075933Z-0ujsip",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.874,
+"words": 105
+},
+"en": {
+"mean_confidence": 0.586,
+"words": 1
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-22T120140Z-df5cog",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.912,
+"words": 196
+},
+"en": {
+"mean_confidence": 0.113,
+"words": 55
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-23T065733Z-ir900p",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.897,
+"words": 266
+},
+"en": {
+"mean_confidence": 0.18,
+"words": 29
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-23T090239Z-ux25rz",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.946,
+"words": 371
+},
+"en": {
+"mean_confidence": 0.108,
+"words": 154
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-23T121650Z-hs10h9",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.915,
+"words": 264
+},
+"en": {
+"mean_confidence": 0.157,
+"words": 153
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-23T153017Z-s2ji41",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.894,
+"words": 70
+},
+"en": {
+"mean_confidence": 0.338,
+"words": 1
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-24T081442Z-qcl31p",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.896,
+"words": 511
+},
+"en": {
+"mean_confidence": 0.022,
+"words": 6
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-24T090150Z-jdtguu",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.913,
+"words": 277
+},
+"en": {
+"mean_confidence": 0.069,
+"words": 48
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-24T094214Z-23eelj",
+"track": "sys",
+"meeting": null,
+"scores": {
+"fr": {
+"mean_confidence": 0.0,
+"words": 0
+},
+"en": {
+"mean_confidence": 0.0,
+"words": 0
+}
+},
+"verdict": null
+},
+{
+"job": "2026-09-24T094214Z-23eelj",
+"track": "mic",
+"meeting": null,
+"scores": {
+"fr": {
+"mean_confidence": 0.0,
+"words": 0
+},
+"en": {
+"mean_confidence": 0.0,
+"words": 0
+}
+},
+"verdict": null
+},
+{
+"job": "2026-09-25T080147Z-3k2jo9",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.921,
+"words": 120
+},
+"en": {
+"mean_confidence": 0.104,
+"words": 29
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-25T120026Z-8r2wbl",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.917,
+"words": 178
+},
+"en": {
+"mean_confidence": 0.201,
+"words": 70
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-25T123124Z-eeqwwh",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.945,
+"words": 219
+},
+"en": {
+"mean_confidence": 0.126,
+"words": 24
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-25T142218Z-x4jiyb",
+"track": "sys",
+"meeting": "en",
+"scores": {
+"fr": {
+"mean_confidence": 0.692,
+"words": 77
+},
+"en": {
+"mean_confidence": 0.707,
+"words": 125
+}
+},
+"verdict": "en"
+},
+{
+"job": "2026-09-25T142218Z-x4jiyb",
+"track": "mic",
+"meeting": "en",
+"scores": {
+"fr": {
+"mean_confidence": 0.692,
+"words": 135
+},
+"en": {
+"mean_confidence": 0.763,
+"words": 243
+}
+},
+"verdict": "en"
+},
+{
+"job": "2026-09-28T080021Z-lw30t1",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.924,
+"words": 420
+},
+"en": {
+"mean_confidence": 0.033,
+"words": 91
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-28T100621Z-4tkl78",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.85,
+"words": 78
+},
+"en": {
+"mean_confidence": 0.374,
+"words": 23
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-28T120137Z-zfldjd",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.936,
+"words": 106
+},
+"en": {
+"mean_confidence": 0.191,
+"words": 70
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-28T130140Z-evj3g8",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.922,
+"words": 220
+},
+"en": {
+"mean_confidence": 0.134,
+"words": 103
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-28T134728Z-rr791f",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.876,
+"words": 356
+},
+"en": {
+"mean_confidence": 0.0,
+"words": 0
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-28T143443Z-cuwxxo",
+"track": "sys",
+"meeting": "en",
+"scores": {
+"fr": {
+"mean_confidence": 0.713,
+"words": 223
+},
+"en": {
+"mean_confidence": 0.843,
+"words": 349
+}
+},
+"verdict": "en"
+},
+{
+"job": "2026-09-29T092741Z-j1sek5",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.902,
+"words": 415
+},
+"en": {
+"mean_confidence": 0.147,
+"words": 5
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-29T120039Z-gljsqu",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.0,
+"words": 0
+},
+"en": {
+"mean_confidence": 0.0,
+"words": 0
+}
+},
+"verdict": null
+},
+{
+"job": "2026-09-29T120039Z-gljsqu",
+"track": "mic",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.839,
+"words": 299
+},
+"en": {
+"mean_confidence": 0.224,
+"words": 56
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-30T090011Z-54t79d",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.92,
+"words": 246
+},
+"en": {
+"mean_confidence": 0.138,
+"words": 108
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-30T114432Z-zbsvd7",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.887,
+"words": 40
+},
+"en": {
+"mean_confidence": 0.238,
+"words": 17
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-09-30T140054Z-hhbe8u",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.931,
+"words": 181
+},
+"en": {
+"mean_confidence": 0.106,
+"words": 33
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-01T090206Z-wy8til",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.911,
+"words": 358
+},
+"en": {
+"mean_confidence": 0.27,
+"words": 3
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-01T095620Z-7pzgxk",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.863,
+"words": 398
+},
+"en": {
+"mean_confidence": 0.236,
+"words": 2
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-01T121853Z-ec4oaz",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.883,
+"words": 276
+},
+"en": {
+"mean_confidence": 0.079,
+"words": 57
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-01T125209Z-wugl9d",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.924,
+"words": 183
+},
+"en": {
+"mean_confidence": 0.174,
+"words": 72
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-01T135407Z-iyff0y",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.0,
+"words": 0
+},
+"en": {
+"mean_confidence": 0.0,
+"words": 0
+}
+},
+"verdict": null
+},
+{
+"job": "2026-10-01T135407Z-iyff0y",
+"track": "mic",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.877,
+"words": 274
+},
+"en": {
+"mean_confidence": 0.0,
+"words": 0
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-02T072342Z-oflvhl",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.915,
+"words": 111
+},
+"en": {
+"mean_confidence": 0.108,
+"words": 74
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-02T092643Z-lcwyh5",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.853,
+"words": 49
+},
+"en": {
+"mean_confidence": 0.214,
+"words": 19
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-05T083615Z-s9hwq4",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.926,
+"words": 156
+},
+"en": {
+"mean_confidence": 0.265,
+"words": 2
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-05T085546Z-0hxrte",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.935,
+"words": 330
+},
+"en": {
+"mean_confidence": 0.091,
+"words": 71
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-05T103117Z-svgqdi",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.892,
+"words": 295
+},
+"en": {
+"mean_confidence": 0.074,
+"words": 11
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-05T123441Z-yw7hll",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.914,
+"words": 271
+},
+"en": {
+"mean_confidence": 0.173,
+"words": 71
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-06T065436Z-lxhr22",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.929,
+"words": 386
+},
+"en": {
+"mean_confidence": 0.133,
+"words": 68
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-06T091635Z-wyrsug",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.905,
+"words": 288
+},
+"en": {
+"mean_confidence": 0.146,
+"words": 64
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-06T113544Z-4g7c78",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.904,
+"words": 153
+},
+"en": {
+"mean_confidence": 0.349,
+"words": 11
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-06T130758Z-lk7meb",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.927,
+"words": 382
+},
+"en": {
+"mean_confidence": 0.126,
+"words": 85
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-06T151932Z-hoifug",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.917,
+"words": 194
+},
+"en": {
+"mean_confidence": 0.159,
+"words": 115
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-06T154024Z-uzcxpt",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.887,
+"words": 164
+},
+"en": {
+"mean_confidence": 0.256,
+"words": 38
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-07T082317Z-nzkypc",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.866,
+"words": 295
+},
+"en": {
+"mean_confidence": 0.159,
+"words": 58
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-07T140232Z-q64uf5",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.916,
+"words": 105
+},
+"en": {
+"mean_confidence": 0.09,
+"words": 39
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-08T120051Z-w3s9hw",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.927,
+"words": 188
+},
+"en": {
+"mean_confidence": 0.083,
+"words": 59
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-09T073512Z-ufs8bt",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.933,
+"words": 265
+},
+"en": {
+"mean_confidence": 0.108,
+"words": 87
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-09T080612Z-58002v",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.846,
+"words": 379
+},
+"en": {
+"mean_confidence": 0.065,
+"words": 34
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-09T121715Z-tpnces",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.904,
+"words": 251
+},
+"en": {
+"mean_confidence": 0.264,
+"words": 109
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-12T075058Z-l98te2",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.898,
+"words": 401
+},
+"en": {
+"mean_confidence": 0.134,
+"words": 138
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-12T120729Z-6nyj4l",
+"track": "sys",
+"meeting": "en",
+"scores": {
+"fr": {
+"mean_confidence": 0.631,
+"words": 2
+},
+"en": {
+"mean_confidence": 0.633,
+"words": 4
+}
+},
+"verdict": null
+},
+{
+"job": "2026-10-12T120729Z-6nyj4l",
+"track": "mic",
+"meeting": "en",
+"scores": {
+"fr": {
+"mean_confidence": 0.69,
+"words": 182
+},
+"en": {
+"mean_confidence": 0.813,
+"words": 323
+}
+},
+"verdict": "en"
+},
+{
+"job": "2026-10-12T123628Z-45kw48",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.87,
+"words": 308
+},
+"en": {
+"mean_confidence": 0.082,
+"words": 35
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-12T132126Z-d3y0x4",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.853,
+"words": 299
+},
+"en": {
+"mean_confidence": 0.328,
+"words": 2
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-12T153217Z-avwktc",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.879,
+"words": 206
+},
+"en": {
+"mean_confidence": 0.122,
+"words": 52
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-13T065955Z-1iorm9",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.863,
+"words": 248
+},
+"en": {
+"mean_confidence": 0.703,
+"words": 160
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-13T120022Z-y86yp5",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.93,
+"words": 175
+},
+"en": {
+"mean_confidence": 0.035,
+"words": 51
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-14T072921Z-gyqot5",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.839,
+"words": 42
+},
+"en": {
+"mean_confidence": 0.274,
+"words": 8
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-14T092946Z-fohj0y",
+"track": "sys",
+"meeting": "en",
+"scores": {
+"fr": {
+"mean_confidence": 0.706,
+"words": 98
+},
+"en": {
+"mean_confidence": 0.743,
+"words": 148
+}
+},
+"verdict": "en"
+},
+{
+"job": "2026-10-14T092946Z-fohj0y",
+"track": "mic",
+"meeting": "en",
+"scores": {
+"fr": {
+"mean_confidence": 0.643,
+"words": 97
+},
+"en": {
+"mean_confidence": 0.756,
+"words": 165
+}
+},
+"verdict": "en"
+},
+{
+"job": "2026-10-15T070845Z-4ny0qn",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.918,
+"words": 273
+},
+"en": {
+"mean_confidence": 0.038,
+"words": 13
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-15T090410Z-jg24hc",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.937,
+"words": 137
+},
+"en": {
+"mean_confidence": 0.193,
+"words": 14
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-16T080204Z-ye1081",
+"track": "sys",
+"meeting": "en",
+"scores": {
+"fr": {
+"mean_confidence": 0.689,
+"words": 34
+},
+"en": {
+"mean_confidence": 0.756,
+"words": 88
+}
+},
+"verdict": "en"
+},
+{
+"job": "2026-10-16T090344Z-rlnsus",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.917,
+"words": 396
+},
+"en": {
+"mean_confidence": 0.075,
+"words": 23
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-16T093215Z-63e4io",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.901,
+"words": 260
+},
+"en": {
+"mean_confidence": 0.24,
+"words": 59
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-16T131835Z-4x75q1",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.832,
+"words": 243
+},
+"en": {
+"mean_confidence": 0.137,
+"words": 92
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-19T150420Z-br1y5o",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.921,
+"words": 392
+},
+"en": {
+"mean_confidence": 0.103,
+"words": 8
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-20T080104Z-otx1io",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.883,
+"words": 64
+},
+"en": {
+"mean_confidence": 0.154,
+"words": 20
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-20T131628Z-0bk2ei",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.919,
+"words": 75
+},
+"en": {
+"mean_confidence": 0.321,
+"words": 6
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-20T134224Z-pf6zxt",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.92,
+"words": 273
+},
+"en": {
+"mean_confidence": 0.182,
+"words": 134
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-20T150024Z-wq7z1s",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.927,
+"words": 244
+},
+"en": {
+"mean_confidence": 0.033,
+"words": 54
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-21T132933Z-wz11mh",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.849,
+"words": 142
+},
+"en": {
+"mean_confidence": 0.207,
+"words": 18
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-22T090057Z-az20o1",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.914,
+"words": 287
+},
+"en": {
+"mean_confidence": 0.146,
+"words": 99
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-22T112948Z-t7hr8v",
+"track": "sys",
+"meeting": "en",
+"scores": {
+"fr": {
+"mean_confidence": 0.752,
+"words": 65
+},
+"en": {
+"mean_confidence": 0.795,
+"words": 101
+}
+},
+"verdict": "en"
+},
+{
+"job": "2026-10-22T112948Z-t7hr8v",
+"track": "mic",
+"meeting": "en",
+"scores": {
+"fr": {
+"mean_confidence": 0.663,
+"words": 138
+},
+"en": {
+"mean_confidence": 0.811,
+"words": 315
+}
+},
+"verdict": "en"
+},
+{
+"job": "2026-10-22T124016Z-iqwwz2",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.903,
+"words": 154
+},
+"en": {
+"mean_confidence": 0.183,
+"words": 73
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-23T075059Z-5iv5bd",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.884,
+"words": 113
+},
+"en": {
+"mean_confidence": 0.229,
+"words": 39
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-23T081105Z-4ppf12",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.918,
+"words": 132
+},
+"en": {
+"mean_confidence": 0.226,
+"words": 15
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-26T152844Z-g7sr3j",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.875,
+"words": 266
+},
+"en": {
+"mean_confidence": 0.121,
+"words": 22
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-27T090119Z-atb6ib",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.937,
+"words": 101
+},
+"en": {
+"mean_confidence": 0.138,
+"words": 57
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-27T154505Z-9bd9uh",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.911,
+"words": 103
+},
+"en": {
+"mean_confidence": 0.251,
+"words": 7
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-27T163400Z-tlcett",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.898,
+"words": 290
+},
+"en": {
+"mean_confidence": 0.136,
+"words": 38
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-28T102307Z-bsigbz",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.886,
+"words": 281
+},
+"en": {
+"mean_confidence": 0.302,
+"words": 3
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-28T140144Z-dvlz9q",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.915,
+"words": 199
+},
+"en": {
+"mean_confidence": 0.221,
+"words": 46
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-28T153112Z-5sbuiy",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.911,
+"words": 23
+},
+"en": {
+"mean_confidence": 0.193,
+"words": 14
+}
+},
+"verdict": null
+},
+{
+"job": "2026-10-28T153112Z-5sbuiy",
+"track": "mic",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.922,
+"words": 326
+},
+"en": {
+"mean_confidence": 0.051,
+"words": 34
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-29T103216Z-ta2gaw",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.918,
+"words": 83
+},
+"en": {
+"mean_confidence": 0.196,
+"words": 58
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-29T130115Z-rlvxtd",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.92,
+"words": 162
+},
+"en": {
+"mean_confidence": 0.054,
+"words": 54
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-30T092929Z-42sb04",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.89,
+"words": 249
+},
+"en": {
+"mean_confidence": 0.131,
+"words": 5
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-10-30T100109Z-zhp6pf",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.897,
+"words": 336
+},
+"en": {
+"mean_confidence": 0.174,
+"words": 144
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-11-02T110457Z-ew88w6",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.845,
+"words": 360
+},
+"en": {
+"mean_confidence": 0.0,
+"words": 0
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-11-02T132603Z-qpaq7d",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.896,
+"words": 106
+},
+"en": {
+"mean_confidence": 0.27,
+"words": 30
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-11-02T144920Z-dje1q1",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.907,
+"words": 73
+},
+"en": {
+"mean_confidence": 0.205,
+"words": 56
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-11-02T150809Z-h3s2rl",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.832,
+"words": 304
+},
+"en": {
+"mean_confidence": 0.277,
+"words": 7
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-11-02T171129Z-romsk2",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.0,
+"words": 0
+},
+"en": {
+"mean_confidence": 0.0,
+"words": 0
+}
+},
+"verdict": null
+},
+{
+"job": "2026-11-02T171129Z-romsk2",
+"track": "mic",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.887,
+"words": 82
+},
+"en": {
+"mean_confidence": 0.282,
+"words": 18
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-11-03T142928Z-qpneio",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.819,
+"words": 340
+},
+"en": {
+"mean_confidence": 0.136,
+"words": 5
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-11-03T150401Z-w92uco",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.0,
+"words": 0
+},
+"en": {
+"mean_confidence": 0.0,
+"words": 0
+}
+},
+"verdict": null
+},
+{
+"job": "2026-11-03T150401Z-w92uco",
+"track": "mic",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.884,
+"words": 376
+},
+"en": {
+"mean_confidence": 0.099,
+"words": 55
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-11-04T151346Z-nodkae",
+"track": "single",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.909,
+"words": 352
+},
+"en": {
+"mean_confidence": 0.071,
+"words": 39
+}
+},
+"verdict": "fr"
+},
+{
+"job": "2026-11-05T082712Z-9ybzc5",
+"track": "sys",
+"meeting": "en",
+"scores": {
+"fr": {
+"mean_confidence": 0.764,
+"words": 197
+},
+"en": {
+"mean_confidence": 0.779,
+"words": 268
+}
+},
+"verdict": "en"
+},
+{
+"job": "2026-11-05T082712Z-9ybzc5",
+"track": "mic",
+"meeting": "en",
+"scores": {
+"fr": {
+"mean_confidence": 0.755,
+"words": 181
+},
+"en": {
+"mean_confidence": 0.776,
+"words": 275
+}
+},
+"verdict": "en"
+},
+{
+"job": "2026-11-05T094625Z-9noohu",
+"track": "sys",
+"meeting": "fr",
+"scores": {
+"fr": {
+"mean_confidence": 0.931,
+"words": 203
+},
+"en": {
+"mean_confidence": 0.164,
+"words": 137
+}
+},
+"verdict": "fr"
+}
+]
