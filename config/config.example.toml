@@ -102,6 +102,26 @@ solo_ratio = 0.30
 # because matching is exact-or-dot-prefix: `com.microsoft.teams` does NOT match
 # `com.microsoft.teams2`. Verify ids after app updates.
 quick = ["com.microsoft.teams2", "com.microsoft.teams"]
+# Apps at the top of "Other >". Every other app with a Dock icon that makes
+# sound goes one level down, in "Other > Other apps >". System daemons, menu bar
+# agents and helper processes never show. Matching is exact-or-dot-prefix.
+# Browsers are here because Meet, Teams web and Zoom web calls play in them.
+meeting_apps = [
+    "com.google.Chrome",
+    "com.apple.Safari",
+    "company.thebrowser.Browser",   # Arc
+    "com.microsoft.edgemac",
+    "org.mozilla.firefox",
+    "com.brave.Browser",
+    "com.microsoft.teams2",
+    "com.microsoft.teams",
+    "us.zoom.xos",
+    "com.skype.skype",
+    "Cisco-Systems.Spark",          # Webex
+    "com.tinyspeck.slackmacgap",
+    "net.whatsapp.WhatsApp",
+    "com.hnc.Discord",
+]
 # Apps that must never be recorded. Wins over everything, including an explicit
 # pick from "Other".
 blocklist = []

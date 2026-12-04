@@ -313,19 +313,42 @@ extension MenuBarController: NSMenuDelegate {
         menu.removeAllItems()
 
         let apps = AudioProcessCatalog.audioApps(config: config)
-        guard !apps.isEmpty else {
-            let empty = NSMenuItem(title: "Nothing is playing audio", action: nil, keyEquivalent: "")
+        let meeting = apps.filter { $0.tier == .meeting }
+        let others = apps.filter { $0.tier == .other }
+        let system = apps.filter { $0.tier == .system }
+
+        if meeting.isEmpty {
+            let empty = NSMenuItem(title: "No meeting app found", action: nil, keyEquivalent: "")
             empty.isEnabled = false
             menu.addItem(empty)
-            return
         }
-        for app in apps {
-            let item = NSMenuItem(title: app.displayName,
-                                  action: #selector(startOtherApp(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = app
-            menu.addItem(item)
+        for app in meeting { menu.addItem(appItem(app)) }
+
+        // The other apps stay one or two levels down, not hidden: an app
+        // missing from [capture].meeting_apps must never be a dead end.
+        guard !others.isEmpty || !system.isEmpty else { return }
+        let moreMenu = NSMenu()
+        for app in others { moreMenu.addItem(appItem(app)) }
+        if !system.isEmpty {
+            if !others.isEmpty { moreMenu.addItem(.separator()) }
+            let systemMenu = NSMenu()
+            for app in system { systemMenu.addItem(appItem(app)) }
+            let systemItem = NSMenuItem(title: "System processes", action: nil, keyEquivalent: "")
+            systemItem.submenu = systemMenu
+            moreMenu.addItem(systemItem)
         }
+        menu.addItem(.separator())
+        let more = NSMenuItem(title: "Other apps", action: nil, keyEquivalent: "")
+        more.submenu = moreMenu
+        menu.addItem(more)
+    }
+
+    private func appItem(_ app: AudioApp) -> NSMenuItem {
+        let item = NSMenuItem(title: app.displayName,
+                              action: #selector(startOtherApp(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = app
+        return item
     }
 
     /// Refreshes the login-item checkmark when the TOP menu opens.

@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         Log.info("config: heartbeat \(config.heartbeatS)s (\(source("heartbeat_s"))), "
                + "quick \(config.quick) (\(source("quick"))), "
+               + "meeting apps \(config.meetingApps.count) (\(source("meeting_apps"))), "
                + "blocklist \(config.blocklist.count) apps (\(source("blocklist")))")
         for warning in config.warnings { Log.warn(warning) }
 
@@ -131,6 +132,11 @@ if let index = CommandLine.arguments.firstIndex(of: "--self-test-in-person") {
 // log whether the system accepted it, then exit.
 if CommandLine.arguments.contains("--test-notification") {
     SelfTest.runNotification()
+}
+
+// --list-apps: print what "Other ▸" would show, then exit.
+if CommandLine.arguments.contains("--list-apps") {
+    AudioProcessCatalog.printAndExit()
 }
 
 let app = NSApplication.shared

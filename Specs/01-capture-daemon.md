@@ -308,6 +308,37 @@ via the running-application list, because the HAL reports helper bundle ids
 (`com.google.Chrome.helper`, often several) and never `com.google.Chrome`. Uncollapsed, the
 menu shows three identical rows labelled with a bundle id.
 
+**Only an app with a Dock icon (`.regular` activation policy) can own a row.** A helper is
+also a running application of its own: on 2026-12-02, `com.microsoft.teams2.helper` ran as
+"Microsoft Teams WebView" (accessory policy), with a longer bundle id than Teams. The
+longest-match rule picked the helper itself, and the menu listed Teams three times, Chrome
+twice and Claude twice. Picking one of those rows tapped only that helper's family, not
+the whole app. The HAL also reports system daemons and menu bar agents (`com.apple.audiomxd`,
+PowerChime, Control Centre, scribe itself). They have no `.regular` owner.
+
+**Three tiers, nothing hidden.** An app missing from a list must not be a dead end.
+
+| Tier | Where it shows | What goes there |
+|---|---|---|
+| meeting | "Other ▸" | Dock apps in `[capture].meeting_apps` (browsers and meeting apps by default) |
+| other | "Other ▸ Other apps ▸" | every other Dock app that has an audio process |
+| system | "Other ▸ Other apps ▸ System processes ▸" | processes with no Dock owner, named as before |
+
+That took the top level from 23 rows to 2 on 2026-12-02.
+
+**VERIFY — FaceTime.** FaceTime and Continuity calls probably play in `com.apple.avconferenced`,
+not in FaceTime.app. A FaceTime row would then tap silence, so FaceTime is not in the default
+`meeting_apps`. To record a FaceTime call, try "System processes ▸ avconferenced" and check
+`sys.wav`. If that works, add `"com.apple.FaceTime" = ["com.apple.avconferenced"]` to
+`[capture.families]` and FaceTime to `meeting_apps`.
+
+**Known side effect — Safari takes all WebKit audio while it runs.** The `com.apple.WebKit`
+alias also matches the WebKit processes of other apps (Mail, Outlook, any WKWebView app). While
+Safari runs, their audio shows as the Safari row, and a Safari tap records it too.
+
+`ScribeCapture --list-apps` prints the same two lists and exits. Use it to check the
+catalog without opening the menu.
+
 Deliberately **not** filtered by `IsRunningOutput`: a call that is silent at the instant the
 menu opens would disappear from the list, and a missing entry is a dead end whereas a spurious
 one costs a glance.

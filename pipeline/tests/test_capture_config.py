@@ -35,6 +35,7 @@ let out: [String: Any] = [
     "heartbeat_s": cfg.heartbeatS,
     "families": cfg.families,
     "blocklist": cfg.blocklist,
+    "meeting_apps": cfg.meetingApps,
     "warnings": cfg.warnings,
     "from_config": Array(cfg.fromConfig),
 ]
@@ -144,3 +145,25 @@ class TestNoSettingIsDroppedInSilence:
     def test_unbalanced_quotes_in_a_key_are_reported(self, parse):
         cfg = parse(BASE + '[capture.families]\n"com.foo.Bar = ["com.foo.Helper"]\n')
         assert any("malformed" in w for w in cfg["warnings"])
+
+
+class TestMeetingApps:
+    def test_multi_line_list_with_comments_is_read(self, parse):
+        """The example config writes meeting_apps over several lines, with
+        inline comments. Both must survive, or the menu silently falls back to
+        the built-in list."""
+        cfg = parse(
+            BASE
+            + "meeting_apps = [\n"
+            + '    "com.acme.call",   # Acme\n'
+            + '    "us.zoom.xos",\n'
+            + "]\n"
+        )
+        assert cfg["meeting_apps"] == ["com.acme.call", "us.zoom.xos"]
+        assert "meeting_apps" in cfg["from_config"]
+        assert cfg["warnings"] == []
+
+    def test_default_applies_when_the_key_is_absent(self, parse):
+        cfg = parse(BASE)
+        assert "com.google.Chrome" in cfg["meeting_apps"]
+        assert "meeting_apps" not in cfg["from_config"]
