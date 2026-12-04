@@ -21,6 +21,10 @@ struct Config: Sendable {
     /// whose helpers do not share the app's prefix. Safari renders audio in
     /// com.apple.WebKit.*, which no prefix rule would ever match.
     var families: [String: [String]]
+    /// Apps shown at the top of "Other ▸". Every other Dock app that makes
+    /// sound goes one level down, in "Other apps ▸". Matching is exact or
+    /// dot-prefix, like the quick list.
+    var meetingApps: [String]
     var blocklist: [String]
     var minDurationS: Double
     var defaultLanguage: String
@@ -69,10 +73,12 @@ struct Config: Sendable {
         let heartbeat = toml.double("capture", "heartbeat_s")
         let quick = toml.stringArray("capture", "quick")
         let blocklist = toml.stringArray("capture", "blocklist")
+        let meetingApps = toml.stringArray("capture", "meeting_apps")
         var fromConfig: Set<String> = []
         if heartbeat != nil { fromConfig.insert("heartbeat_s") }
         if quick != nil { fromConfig.insert("quick") }
         if blocklist != nil { fromConfig.insert("blocklist") }
+        if meetingApps != nil { fromConfig.insert("meeting_apps") }
         if !families.isEmpty { fromConfig.insert("families") }
 
         return Config(
@@ -81,6 +87,7 @@ struct Config: Sendable {
             calBinary: toml.string("tools", "cal") ?? "scribe-cal",
             quick: quick ?? defaultQuick,
             families: defaultFamilies.merging(families) { _, configured in configured },
+            meetingApps: meetingApps ?? defaultMeetingApps,
             blocklist: blocklist ?? [],
             minDurationS: toml.double("worker", "min_duration_s") ?? 30,
             defaultLanguage: toml.string("transcribe", "default_language") ?? "fr",
@@ -132,6 +139,26 @@ struct Config: Sendable {
     static let defaultQuick = [
         "com.microsoft.teams2",
         "com.microsoft.teams",
+    ]
+
+    /// Fallback for `[capture].meeting_apps`. It mirrors the example config.
+    /// Browsers are here because a browser is where Meet, Teams web and Zoom
+    /// web calls play.
+    static let defaultMeetingApps = [
+        "com.google.Chrome",
+        "com.apple.Safari",
+        "company.thebrowser.Browser",   // Arc
+        "com.microsoft.edgemac",
+        "org.mozilla.firefox",
+        "com.brave.Browser",
+        "com.microsoft.teams2",
+        "com.microsoft.teams",
+        "us.zoom.xos",
+        "com.skype.skype",
+        "Cisco-Systems.Spark",          // Webex
+        "com.tinyspeck.slackmacgap",
+        "net.whatsapp.WhatsApp",
+        "com.hnc.Discord",
     ]
 }
 
