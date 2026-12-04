@@ -9,7 +9,7 @@ let package = Package(
         // The menu bar daemon. SwiftPM builds the executable; scripts/build-app.sh
         // wraps it in the signed .app bundle TCC requires (D-16).
         .executableTarget(name: "ScribeCapture", path: "Sources/ScribeCapture",
-                          exclude: ["Info.plist", "ScribeCapture.entitlements"]),
+                          exclude: ["Info.plist", "ScribeCapture.entitlements", "AppIcon.icns"]),
         .executableTarget(
             name: "scribe-capture-probe",
             path: "Sources/scribe-capture-probe",

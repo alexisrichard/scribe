@@ -7,6 +7,7 @@
 // macOS returns success for a tap it never permits, and a tap on an app's main
 // process is valid but silent when the audio lives in a helper.
 
+import AppKit
 import AVFoundation
 import Foundation
 
@@ -146,7 +147,7 @@ enum SelfTest {
         }
         // The thing most worth asserting: a one-track job MUST be role "single",
         // or stages.diarize skips it silently.
-        // Logged, not just printed: `open -a ScribeCapture --args …` is the only
+        // Logged, not just printed: `open -n -a ScribeCapture --args …` is the only
         // way to run this under the bundle's own TCC grants, and it discards
         // stdout. The log is where this project looks for capture evidence.
         let roles = result.tracks.map(\.role)
@@ -172,5 +173,56 @@ enum SelfTest {
         }
         Log.flush()
         exit(result.micSilent ? 5 : 0)
+    }
+
+    /// `ScribeCapture --test-notification`
+    ///
+    /// Posts one notification through the production path and logs the
+    /// outcome. The daemon reports a lost track only by notification, and
+    /// macOS suppresses one with no error unless the status is read: 112
+    /// suppressed, 0 delivered, before anyone looked. Same rule as the audio
+    /// tracks — measure, do not trust. Exits 0 when the settings show it on
+    /// screen, 10 when accepted but not on screen, 8 when suppressed or
+    /// failed, 9 when nobody answered the permission prompt in time.
+    @MainActor static func runNotification() -> Never {
+        let config: Config
+        do {
+            config = try Config.load()
+        } catch {
+            print("test-notification: \(error.localizedDescription)")
+            Log.flush()
+            exit(1)
+        }
+        Log.fileURL = config.log
+        for warning in config.warnings { Log.warn(warning) }
+        // The same process shape as the daemon, so the system judges the
+        // same kind of client.
+        NSApplication.shared.setActivationPolicy(.accessory)
+
+        Notifications.post(title: "Test notification",
+                           body: "If you can read this, scribe can warn you during a meeting.") { outcome in
+            // Exit on the main thread, so it cannot race the timeout below.
+            DispatchQueue.main.async {
+                let code: Int32
+                switch outcome {
+                case .shown:
+                    Log.info("test-notification: accepted by the system, settings show it on screen")
+                    code = 0
+                case .silent:
+                    Log.warn("test-notification: accepted by the system, but NOT on screen")
+                    code = 10
+                case .suppressed:
+                    Log.warn("test-notification: NOT delivered")
+                    code = 8
+                }
+                Log.flush()
+                exit(code)
+            }
+        }
+        // Long enough for a person to answer a first-time permission prompt.
+        RunLoop.main.run(until: Date().addingTimeInterval(120))
+        Log.error("test-notification: no answer within 120 s (permission prompt unanswered?)")
+        Log.flush()
+        exit(9)
     }
 }

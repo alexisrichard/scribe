@@ -26,6 +26,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BUILD_DIR/ScribeCapture" "$APP/Contents/MacOS/$APP_NAME"
 cp "$REPO/swift/Sources/ScribeCapture/Info.plist" "$APP/Contents/Info.plist"
+# The icon is the image in every notification banner. Regenerate it with
+# scripts/make-icon.swift.
+cp "$REPO/swift/Sources/ScribeCapture/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 step "signing"
 # Prefer a stable Apple Development identity; fall back to ad-hoc so the app at

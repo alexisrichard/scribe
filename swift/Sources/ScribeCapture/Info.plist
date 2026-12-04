@@ -2,6 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- Resources/AppIcon.icns: the image in every notification banner. -->
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<!-- Fixed forever (D-16): TCC keys on this plus the signature. -->
 	<key>CFBundleIdentifier</key>
 	<string>com.alexisrichard.scribe</string>
@@ -14,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<!-- Menu bar only: no Dock icon, no main window. -->

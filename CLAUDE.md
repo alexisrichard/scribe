@@ -85,7 +85,7 @@ real meeting with both tracks aligned." Prove it with an actual call.
 A tap can be created successfully, started successfully, and deliver silence forever — macOS
 reports no error for either a wrong process family or an ungranted permission. **Never trust a
 return code; measure the samples.** `--self-test <bundle-id>` and `--self-test-in-person` do
-exactly that, and must be run via `open -a ScribeCapture --args …` so they are judged under the
+exactly that, and must be run via `open -n -a ScribeCapture --args …` so they are judged under the
 bundle's own TCC grants (D-16).
 
 ## Known-unverified claims
