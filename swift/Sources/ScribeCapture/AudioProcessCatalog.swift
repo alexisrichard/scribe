@@ -57,6 +57,8 @@ enum AudioProcessCatalog {
     /// gone. Those made the menu unreadable: 23 rows on 2026-12-02, with Teams
     /// listed three times. They now go in the `.system` tier, two levels down.
     ///
+    /// Apps in `[capture].quick` never show here: "Teams meeting" covers them.
+    ///
     /// Deliberately NOT filtered by `IsRunningOutput`: a call that happens to be
     /// silent at the instant the menu opens would vanish from the list, and a
     /// missing entry is a dead end whereas a spurious one costs a glance.
@@ -93,6 +95,10 @@ enum AudioProcessCatalog {
                 name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? own
                 tier = .system
             }
+            // A `quick` app already has its own item, "Teams meeting". A second
+            // row for it in "Other ▸" taps the same family and only adds noise.
+            if config.quick.contains(where: {
+                CoreAudioHelpers.bundleID(family, belongsTo: $0) }) { continue }
             // First process object of a family wins; the rest are its helpers.
             guard byFamily[family] == nil else { continue }
             byFamily[family] = AudioApp(

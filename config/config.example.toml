@@ -105,6 +105,7 @@ quick = ["com.microsoft.teams2", "com.microsoft.teams"]
 # Apps at the top of "Other >". Every other app with a Dock icon that makes
 # sound goes one level down, in "Other > Other apps >". System daemons, menu bar
 # agents and helper processes never show. Matching is exact-or-dot-prefix.
+# Apps in `quick` never show in "Other >": "Teams meeting" covers them.
 # Browsers are here because Meet, Teams web and Zoom web calls play in them.
 meeting_apps = [
     "com.google.Chrome",
@@ -117,6 +118,7 @@ meeting_apps = [
     "com.microsoft.teams",
     "us.zoom.xos",
     "com.skype.skype",
+    "com.microsoft.SkypeForBusiness",
     "Cisco-Systems.Spark",          # Webex
     "com.tinyspeck.slackmacgap",
     "net.whatsapp.WhatsApp",
