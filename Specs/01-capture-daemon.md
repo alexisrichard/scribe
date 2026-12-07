@@ -337,6 +337,12 @@ not in FaceTime.app. A FaceTime row would then tap silence, so FaceTime is not i
 `sys.wav`. If that works, add `"com.apple.FaceTime" = ["com.apple.avconferenced"]` to
 `[capture.families]` and FaceTime to `meeting_apps`.
 
+**Zoom — verified on 2026-12-07.** Zoom (`us.zoom.xos`) shows in "Other ▸" as "zoom.us" with
+no family entry. It has a second audio process, `us.zoom.caphost`, which the family rule does
+not attach to Zoom. During the zoom.us/test call, `us.zoom.xos` had `IsRunningOutput = 1` and
+`caphost` had 0. `--self-test us.zoom.xos 10` gave mic peak 0.15 and sys peak 0.70, so both
+tracks carry audio. Zoom plays call audio in its own process, and `caphost` needs no alias.
+
 **Known side effect — Safari takes all WebKit audio while it runs.** The `com.apple.WebKit`
 alias also matches the WebKit processes of other apps (Mail, Outlook, any WKWebView app). While
 Safari runs, their audio shows as the Safari row, and a Safari tap records it too.
