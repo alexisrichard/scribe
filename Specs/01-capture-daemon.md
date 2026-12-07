@@ -343,6 +343,13 @@ not attach to Zoom. During the zoom.us/test call, `us.zoom.xos` had `IsRunningOu
 `caphost` had 0. `--self-test us.zoom.xos 10` gave mic peak 0.15 and sys peak 0.70, so both
 tracks carry audio. Zoom plays call audio in its own process, and `caphost` needs no alias.
 
+**VERIFY — Skype for Business.** On 2026-12-07, Skype for Business 16.31
+(`com.microsoft.SkypeForBusiness`) had one audio process object, under its own bundle id, and
+no helper app in its bundle. It shows in "Other ▸". No call was made, because no account was
+available, so call audio is not verified. To verify, run `--self-test
+com.microsoft.SkypeForBusiness 15` during a real call, and check which process has
+`IsRunningOutput = 1`.
+
 **Known side effect — Safari takes all WebKit audio while it runs.** The `com.apple.WebKit`
 alias also matches the WebKit processes of other apps (Mail, Outlook, any WKWebView app). While
 Safari runs, their audio shows as the Safari row, and a Safari tap records it too.
