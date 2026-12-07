@@ -142,6 +142,8 @@ struct Config: Sendable {
     ]
 
     /// Fallback for `[capture].meeting_apps`. It mirrors the example config.
+    /// Teams is here too, but a `quick` app never shows in "Other ▸": it has
+    /// its own item. The entries apply when Teams leaves the quick list.
     /// Browsers are here because a browser is where Meet, Teams web and Zoom
     /// web calls play.
     static let defaultMeetingApps = [
@@ -155,6 +157,7 @@ struct Config: Sendable {
         "com.microsoft.teams",
         "us.zoom.xos",
         "com.skype.skype",
+        "com.microsoft.SkypeForBusiness",
         "Cisco-Systems.Spark",          // Webex
         "com.tinyspeck.slackmacgap",
         "net.whatsapp.WhatsApp",

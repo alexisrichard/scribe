@@ -326,6 +326,11 @@ PowerChime, Control Centre, scribe itself). They have no `.regular` owner.
 
 That took the top level from 23 rows to 2 on 2026-12-02.
 
+**A `[capture].quick` app never shows in "Other ▸".** It already has its own item, "Teams
+meeting", and a second row would tap the same family. On 2026-12-07 Teams showed in both
+places. The cost: when two `quick` apps play audio at the same time, "Teams meeting" taps only
+the first, and the second cannot be picked from "Other ▸".
+
 **VERIFY — FaceTime.** FaceTime and Continuity calls probably play in `com.apple.avconferenced`,
 not in FaceTime.app. A FaceTime row would then tap silence, so FaceTime is not in the default
 `meeting_apps`. To record a FaceTime call, try "System processes ▸ avconferenced" and check
