@@ -371,6 +371,12 @@ final class CaptureEngine {
          AVLinearPCMIsNonInterleaved: false]
     }
 
+    var bytesPerSecond: Int64 {
+        guard let sink else { return 0 }
+        let channels = sink.micFormat.channelCount + (sink.sysFormat?.channelCount ?? 0)
+        return Int64(sampleRate * Double(channels) * 2)
+    }
+
     var currentFrameCount: AVAudioFramePosition { sink?.progress.load(ordering: .relaxed) ?? 0 }
     var currentWriteError: String? { sink?.writeError }
     func takeSysWindowPeak() -> Float { sink?.takeWindowPeak() ?? 0 }
@@ -421,7 +427,7 @@ final class CaptureEngine {
         isRunning = false
 
         let endedAt = Date()
-        let duration = Double(sink.micFrames) / sampleRate
+        let duration = Double(max(sink.micFrames, sink.sysFrames)) / sampleRate
         let micChannels = Int(sink.micFormat.channelCount)
         let tracks: [Track] = wasMicOnly
             ? [Track(url: directory.appendingPathComponent(CaptureEngine.singleFilename),

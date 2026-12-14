@@ -10,7 +10,6 @@ BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="$HOME/.config/scribe"
 STATE_DIR="$HOME/.local/state/scribe"
 AGENT_LABEL="com.alexisrichard.scribe.worker"
-AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
 
 step() { print -P "%F{cyan}==>%f $1"; }
 
@@ -28,20 +27,24 @@ step "building Swift helpers (scribe-transcribe, scribe-cal)"
 # wall), and the venv goes under ~/.local/share.
 RUNTIME="$HOME/.local/share/scribe"
 
-step "installing binaries into $BIN_DIR"
+step "preparing a new runtime"
 mkdir -p "$BIN_DIR" "$RUNTIME"
-rm -f "$BIN_DIR/scribe-transcribe" "$BIN_DIR/scribe-cal"
-install -m 755 "$REPO/swift/.build/release/scribe-transcribe" "$BIN_DIR/scribe-transcribe"
-install -m 755 "$REPO/swift/.build/release/scribe-cal" "$BIN_DIR/scribe-cal"
-
-step "installing Python pipeline into $RUNTIME/venv"
-# --no-editable: an editable install would reference src/ back inside the repo
-# (under ~/Documents), reintroducing the TCC problem through the back door.
-# --reinstall-package: uv otherwise reuses the cached wheel while the version
-# number is unchanged, silently deploying stale code.
-(cd "$REPO/pipeline" && UV_PROJECT_ENVIRONMENT="$RUNTIME/venv" \
+# The interpreter path in a console script must remain valid after activation.
+RELEASE=$(mktemp -d "$RUNTIME/release.XXXXXXXX")
+# Remove only this unused build. Keep any release that is still active.
+function clean_unused_release() {
+    if [[ -d "$RELEASE" && ! "$RUNTIME/venv" -ef "$RELEASE" ]]; then
+        rm -rf "$RELEASE"
+    fi
+}
+trap clean_unused_release EXIT
+(cd "$REPO/pipeline" && UV_PROJECT_ENVIRONMENT="$RELEASE" \
     uv sync --frozen --no-dev --no-editable --reinstall-package scribe-pipeline)
-ln -sf "$RUNTIME/venv/bin/scribe" "$BIN_DIR/scribe"
+touch "$RELEASE/.scribe-release"
+for name in scribe-transcribe scribe-cal; do
+    install -m 755 "$REPO/swift/.build/release/$name" "$RELEASE/bin/$name"
+    cmp "$REPO/swift/.build/release/$name" "$RELEASE/bin/$name"
+done
 
 step "config"
 previous_umask=$(umask)
@@ -59,17 +62,17 @@ if [[ ! -f "$CONFIG_DIR/glossary.txt" ]]; then
 fi
 
 step "verifying configured models"
-"$RUNTIME/venv/bin/python" "$REPO/scripts/install_models.py" "$CONFIG_DIR/config.toml"
+"$RELEASE/bin/python" "$REPO/scripts/install_models.py" "$CONFIG_DIR/config.toml"
 
 # Config is the single source of truth for paths — read them back out of it
 # rather than assuming ~/Scribe, so an edited config keeps launchd in sync.
-JOBS_ROOT=$("$RUNTIME/venv/bin/python" - <<'PY'
+JOBS_ROOT=$("$RELEASE/bin/python" - <<'PY'
 import os, tomllib
 with open(os.path.expanduser("~/.config/scribe/config.toml"), "rb") as f:
     print(os.path.expanduser(tomllib.load(f)["paths"]["jobs_root"]))
 PY
 )
-ARCHIVE_DIR=$("$RUNTIME/venv/bin/python" - <<'PY'
+ARCHIVE_DIR=$("$RELEASE/bin/python" - <<'PY'
 import os, tomllib
 with open(os.path.expanduser("~/.config/scribe/config.toml"), "rb") as f:
     print(os.path.expanduser(tomllib.load(f)["paths"]["archive"]))
@@ -83,7 +86,7 @@ umask "$previous_umask"
 
 step "transcription engine"
 # Engine, binary and locales come from config — single source of truth.
-ENGINE_CFG=$("$RUNTIME/venv/bin/python" - <<'CFG'
+ENGINE_CFG=$("$RELEASE/bin/python" - <<'CFG'
 import os, tomllib
 with open(os.path.expanduser("~/.config/scribe/config.toml"), "rb") as f:
     cfg = tomllib.load(f)
@@ -120,38 +123,22 @@ fi
 sw_vers -productVersion | grep -q '^2[6-9]\|^[3-9]' \
     || { echo "macOS 26+ required (SpeechAnalyzer backs language detection for every engine)"; exit 1; }
 for locale in $LOCALES; do
-    "$BIN_DIR/scribe-transcribe" --prepare --locale "$locale"
+    "$RELEASE/bin/scribe-transcribe" --prepare --locale "$locale"
 done
 
 step "linking ONNX Runtime"
-"$REPO/scripts/link-onnxruntime.sh" "$RUNTIME/venv"
+"$REPO/scripts/link-onnxruntime.sh" "$RELEASE"
 
 step "capture daemon (ScribeCapture.app)"
-"$REPO/scripts/build-app.sh" --install >/dev/null
-echo "    /Applications/ScribeCapture.app (launch it once to grant permissions)"
-# First launch of an installed copy registers the login item (SMAppService), so the
-# menu bar indicator is there from every boot onward. Deliberately not a LaunchAgent:
-# launchd as the responsible process is the silent-TCC trap documented in Specs/01.
-if pgrep -x ScribeCapture >/dev/null; then
-    # Deliberately not killed: a running instance may be mid-recording.
-    echo "    still running the previous build — quit it from its menu and relaunch"
-else
-    # `|| echo`: under set -e a refusal from `open` (Gatekeeper, quarantine) would
-    # abort bootstrap here and silently skip the launchd agent step below.
-    open -a "/Applications/ScribeCapture.app" \
-        || echo "    could not launch it — open /Applications/ScribeCapture.app by hand"
-    echo "    launched; registers itself to start at login (menu: Start at login)"
-fi
-
-step "launchd agent"
+"$REPO/scripts/build-app.sh" >/dev/null
 sed -e "s|__SCRIBE_BIN__|$BIN_DIR/scribe|g" \
     -e "s|__JOBS_ROOT__|$JOBS_ROOT|g" \
     -e "s|__HOME__|$HOME|g" \
-    "$REPO/launchd/$AGENT_LABEL.plist.template" > "$AGENT_PLIST"
-launchctl bootout "gui/$(id -u)/$AGENT_LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST"
-echo "    loaded $AGENT_LABEL"
-
+    "$REPO/launchd/$AGENT_LABEL.plist.template" > "$RELEASE/worker.plist"
+plutil -lint "$RELEASE/worker.plist"
+"$RELEASE/bin/python" "$REPO/scripts/activate.py" \
+    "$REPO/swift/.build/release/ScribeCapture.app" --release "$RELEASE"
+echo "    /Applications/ScribeCapture.app (launch it once to grant permissions)"
 print -P "%F{green}done.%f"
 cat <<'EOF'
 

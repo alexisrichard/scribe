@@ -37,8 +37,26 @@ final class RecordingController {
     private var startupNote: String?
     private var instanceLock: Int32 = -1
 
+    private var disk = DiskBudget()
+    private var closing = false
+    private var saving = Set<String>()
+    private var lastSave: Task<Void, Never>?
+    var isSaving: Bool { !saving.isEmpty }
+
+    func prepareToQuit() {
+        closing = true
+        recoveryTimer?.invalidate()
+        endCapture()
+    }
+
+    func waitForSaves() async {
+        await startup?.value
+        await lastSave?.value
+    }
+
     private var recoveryTimer: Timer?
     private var pendingDiscards = Set<String>()
+    private var reported = Set<String>()
 
     var isRecording: Bool { startup != nil || engine.isRunning }
     var recordingSince: Date? { engine.startedAt }
@@ -135,7 +153,7 @@ final class RecordingController {
 
     /// A nil target means mic-only (in-person).
     func beginCapture(target: AudioProcess?, startupNote: String? = nil) {
-        guard !isRecording else { return }
+        guard !isRecording, !closing else { return }
         let staging: URL
         let jobID: String
         do {
@@ -233,7 +251,7 @@ final class RecordingController {
 
         // Below the floor it is a misfire, not a meeting — the pipeline would
         // fail it anyway, so don't create the job.
-        if result.duration < config.minDurationS {
+        if result.duration < config.minDurationS && result.writeError == nil {
             Log.info(String(format: "discarding %.1fs capture (below %.0fs floor)",
                             result.duration, config.minDurationS))
             JobWriter.discard(staging: staging)
@@ -289,18 +307,40 @@ final class RecordingController {
                  + "The job note has the measured peak.")
         }
 
-        do {
-            try JobWriter.finalize(config: config, staging: staging, jobID: jobID,
-                                   result: result, bundleID: bundleID,
-                                   triggerApp: appName(for: bundleID),
-                                   notes: notes.isEmpty ? nil : notes.joined(separator: "; "))
-            notify("Meeting captured", String(format: "%.0f min queued for transcription",
-                                              result.duration / 60))
-        } catch {
-            Log.error("failed to emit job: code \((error as NSError).code)")
-            notify("Could not queue the recording", error.localizedDescription)
-        }
+        let trigger = appName(for: bundleID)
         reset()
+        save(staging: staging, id: jobID, result: result, bundleID: bundleID,
+             trigger: trigger, notes: notes.isEmpty ? nil : notes.joined(separator: "; "))
+    }
+
+    // Only immutable capture data goes to the writer. Completion leaves a new
+    // recording, its timers, and its worker gate untouched.
+    private func save(staging: URL, id: String, result: CaptureEngine.Result,
+                      bundleID: String?, trigger: String?, notes: String?, recovered: Bool = false) {
+        guard saving.insert(id).inserted else { return }
+        let previous = lastSave
+        let config = self.config
+        lastSave = Task {
+            await previous?.value
+            do {
+                _ = try await Task.detached(priority: .utility) {
+                    try JobWriter.finalize(config: config, staging: staging, jobID: id,
+                                           result: result, bundleID: bundleID, triggerApp: trigger,
+                                           notes: notes, timeSource: recovered ? "derived-from-mtime" : "exact")
+                }.value
+                if recovered {
+                    notify("Recovered a recording", "\(id) is ready for transcription. \(notes ?? "")")
+                } else {
+                    notify("Meeting captured", String(format: "%.0f min queued for transcription",
+                                                      result.duration / 60))
+                }
+            } catch {
+                Log.error("failed to emit job: code \((error as NSError).code)")
+                notify("Could not queue the recording", error.localizedDescription)
+            }
+            saving.remove(id)
+            if !isRecording { delegate?.recordingStateChanged(isRecording: false, since: nil) }
+        }
         delegate?.recordingStateChanged(isRecording: false, since: nil)
     }
 
@@ -352,13 +392,18 @@ final class RecordingController {
 
     // MARK: - Crash recovery
 
+    private func needsReview(_ id: String) {
+        guard reported.insert(id).inserted else { return }
+        notify("A recording needs attention", "Check \(id) in .tmp/. Scribe kept the original audio.")
+    }
+
     /// A daemon killed mid-recording leaves a staging folder with valid,
     /// incrementally written audio. Finalize it rather than losing the meeting.
     func recoverOrphans() {
-        guard !isRecording else { return }
+        guard !isRecording, !closing else { return }
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: config.tmp, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
-        for entry in entries where entry.hasDirectoryPath {
+        for entry in entries where entry.hasDirectoryPath && !saving.contains(entry.lastPathComponent) {
             if pendingDiscards.contains(entry.lastPathComponent) || JobWriter.discardRequested(entry) {
                 if JobWriter.discard(staging: entry) == .deleted {
                     pendingDiscards.remove(entry.lastPathComponent)
@@ -388,42 +433,53 @@ final class RecordingController {
                 if leftovers.isEmpty {
                     JobWriter.discard(staging: entry)
                 } else {
+                    needsReview(entry.lastPathComponent)
                     Log.warn("\(entry.lastPathComponent) has no primary track but holds "
                            + "\(leftovers) — leaving it in .tmp/ for a human")
                 }
                 continue
             }
-            // Still being written? Not ours to recover yet.
-            guard let modified = try? mic.resourceValues(forKeys: [.contentModificationDateKey])
-                    .contentModificationDate,
-                  Date().timeIntervalSince(modified) > 60 else { continue }
+            // Recovery must wait for the newest track. A stalled mic can
+            // coexist with a meeting track that still receives audio.
             let jobID = entry.lastPathComponent
             let sysURL = entry.appendingPathComponent(CaptureEngine.sysFilename)
-            // A periodic retry must never delete audio on the basis of a clock adjustment.
-            guard let recovered = try? AVAudioFile(forReading: mic),
-                  recovered.fileFormat.sampleRate > 0 else {
-                Log.warn("cannot measure \(jobID), keeping the original")
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: entry.path) else { continue }
+            let hasSys = names.contains(CaptureEngine.sysFilename)
+            guard !(hasSys && isMicOnly) else {
+                needsReview(jobID)
                 continue
             }
-            let recoveredRate = recovered.fileFormat.sampleRate
-            let recoveredChannels = Int(recovered.fileFormat.channelCount)
-            let duration = Double(recovered.length) / recoveredRate
-            guard duration >= config.minDurationS else {
+            let urls = hasSys ? [mic, sysURL] : [mic]
+            let times = urls.compactMap {
+                try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            }
+            guard times.count == urls.count, let modified = times.max(),
+                  Date().timeIntervalSince(modified) >= 60 else { continue }
+            let files = urls.compactMap { try? AVAudioFile(forReading: $0) }
+            guard files.count == urls.count, let first = files.first,
+                  files.allSatisfy({ $0.fileFormat.sampleRate == first.fileFormat.sampleRate
+                                      && $0.fileFormat.sampleRate > 0 && $0.length > 0 }) else {
+                needsReview(jobID)
+                Log.warn("cannot measure \(jobID), keeping all tracks for review")
+                continue
+            }
+            let recoveredRate = first.fileFormat.sampleRate
+            let lengths = files.map { Double($0.length) / recoveredRate }
+            guard let duration = lengths.max(), duration >= config.minDurationS else {
                 Log.warn("short or incomplete capture \(jobID), keeping the original")
                 continue
             }
             let started = parseJobIDDate(jobID) ?? modified.addingTimeInterval(-duration)
-            let tracks: [CaptureEngine.Track] = isMicOnly
-                ? [CaptureEngine.Track(url: single, role: "single", channels: recoveredChannels)]
-                : [CaptureEngine.Track(url: dualMic, role: "mic", channels: recoveredChannels),
-                   // Read the tap's real channel count too. Hardcoding 2 here is
-                   // the same lie this change removed from JobWriter: a live job
-                   // reports the measured count, so a recovered one must not
-                   // describe the same capture differently.
-                   CaptureEngine.Track(
-                       url: sysURL, role: "sys",
-                       channels: Int((try? AVAudioFile(forReading: sysURL))?
-                           .fileFormat.channelCount ?? 2))]
+            let tracks = zip(urls, files).map { url, file in
+                let role = isMicOnly ? "single" : (url == mic ? "mic" : "sys")
+                return CaptureEngine.Track(url: url, role: role, channels: Int(file.fileFormat.channelCount))
+            }
+            var note = "finalized after daemon crash"
+            if !hasSys && !isMicOnly {
+                note += ". The meeting track is missing."
+            } else if lengths.contains(where: { $0 < config.minDurationS }) {
+                note += ". One track is shorter than the minimum duration."
+            }
             // Peaks are 0 for a recovered job: the sink that measured them died
             // with the daemon. Reporting 0 says "not measured" and keeps the
             // overload check quiet, rather than inventing a level.
@@ -433,18 +489,8 @@ final class RecordingController {
                 sampleRate: recoveredRate, micSilent: false,
                 micPeak: 0, sysPeak: 0, sysSilent: false,
                 writeError: nil)
-            do {
-                try JobWriter.finalize(config: config, staging: entry, jobID: jobID,
-                                       result: result, bundleID: nil, triggerApp: nil,
-                                       notes: "finalized after daemon crash",
-                                       // Times reconstructed from the filesystem,
-                                       // not observed — say so (review M4).
-                                       timeSource: "derived-from-mtime")
-                Log.info("recovered orphaned recording \(jobID)")
-                notify("Recovered a recording", "\(jobID) was finalized after an unclean exit.")
-            } catch {
-                Log.error("could not recover \(jobID): code \((error as NSError).code)")
-            }
+            save(staging: entry, id: jobID, result: result, bundleID: nil,
+                 trigger: nil, notes: note, recovered: true)
         }
     }
 
@@ -467,6 +513,7 @@ final class RecordingController {
         lastFrameCount = 0
         stalledSince = nil
         silence = SystemSilenceMonitor()
+        disk = DiskBudget()
         let timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkProgress() }
         }
@@ -481,6 +528,12 @@ final class RecordingController {
             notify("Recording stopped", writeError)
             endCapture()
             return
+        }
+        if let staging,
+           let capacity = try? staging.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+           let minutes = disk.check(available: Int64(capacity), bytesPerSecond: engine.bytesPerSecond) {
+            let estimate = minutes == 0 ? "Less than one minute" : "About \(minutes) min"
+            notify("Low disk space", "\(estimate) of recording left. Free space or stop and save.")
         }
         // The tap can die mid-meeting when the app replaces the helper that
         // renders audio; the process list was a snapshot taken at start.
@@ -579,5 +632,19 @@ struct SystemSilenceMonitor {
             quietSince = now
         }
         return false
+    }
+}
+
+/// Keep room for headers and metadata. Warn once at each threshold.
+struct DiskBudget {
+    static let reserve: Int64 = 64 * 1024 * 1024
+    private var threshold: Int64 = 10
+
+    mutating func check(available: Int64, bytesPerSecond: Int64) -> Int64? {
+        guard available >= 0, bytesPerSecond > 0, threshold > 0 else { return nil }
+        let seconds = max(0, available - Self.reserve) / bytesPerSecond
+        guard seconds <= threshold * 60 else { return nil }
+        threshold = seconds <= 120 ? 0 : 2
+        return seconds / 60
     }
 }

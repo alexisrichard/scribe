@@ -175,7 +175,7 @@ final class MenuBarController: NSObject {
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold),
             ])
         } else {
-            button.attributedTitle = NSAttributedString(string: "")
+            button.attributedTitle = NSAttributedString(string: controller.isSaving ? " Saving…" : "")
         }
 
         if starting { button.window?.displayIfNeeded() }

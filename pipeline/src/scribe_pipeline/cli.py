@@ -100,6 +100,8 @@ def cmd_status(cfg, *, storage: bool = False, report: bool = False) -> int:
 
     print(f"recording:   {'YES' if recording_active(cfg) else 'no'}")
     print(f"worker:      {'running' if _lock_held(cfg) else 'idle'}")
+    if (cfg.state_dir / "archive-check-pending").exists():
+        print("archive check pending. Local recordings remain in done/.")
     for key, depth in counts.items():
         warning = "  <-- needs attention" if key == "failed" and depth else ""
         print(f"{key + ':':13}{depth}{warning}")

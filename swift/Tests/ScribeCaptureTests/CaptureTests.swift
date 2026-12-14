@@ -82,7 +82,7 @@ import Testing
 }
 
 @MainActor
-@Test func quickRestartLeavesRecentAudioForTheNextIdleCheck() throws {
+@Test func quickRestartLeavesRecentAudioForTheNextIdleCheck() async throws {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? fm.removeItem(at: root) }
@@ -109,6 +109,7 @@ import Testing
     try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-90)], ofItemAtPath: audio.path)
     controller.recoverOrphans()
     controller.recoverOrphans()
+    await controller.waitForSaves()
     #expect(messages == ["Recovered a recording"])
     #expect(fm.fileExists(atPath: config.inbox.appendingPathComponent(id + "/audio.wav").path))
     #expect(!fm.fileExists(atPath: staging.path))
@@ -165,4 +166,66 @@ import Testing
         try Config.validateStorage(jobs: jobs, state: root.appendingPathComponent("state"),
                                    archive: nil, vault: vault)
     }
+}
+
+@Test func diskWarningsFollowTheActualTrackRate() {
+    var monitor = DiskBudget()
+    let mono: Int64 = 48_000 * 2
+    let free = DiskBudget.reserve + mono * 1200
+    #expect(monitor.check(available: -1, bytesPerSecond: mono) == nil)
+    #expect(monitor.check(available: free, bytesPerSecond: mono) == nil)
+    #expect(monitor.check(available: free, bytesPerSecond: mono * 2) == 10)
+    #expect(monitor.check(available: free, bytesPerSecond: mono * 2) == nil)
+    #expect(monitor.check(available: DiskBudget.reserve + mono * 120, bytesPerSecond: mono) == 2)
+    #expect(monitor.check(available: 0, bytesPerSecond: mono) == nil)
+    monitor = DiskBudget()
+    #expect(monitor.check(available: 0, bytesPerSecond: mono) == 0)
+}
+
+@MainActor
+@Test(arguments: [(5, 65), (65, 5), (5, 30), (65, 65), (5, 5)])
+func recoverUsingBothQuietTracks(mic: Int, meeting: Int) async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let config = Config(jobsRoot: root, stateDir: root.appendingPathComponent("state"),
+                        calBinary: root.appendingPathComponent("no-calendar").path,
+                        quick: [], families: [:], meetingApps: [], blocklist: [],
+                        minDurationS: 30, defaultLanguage: "fr", heartbeatS: 30,
+                        warnings: [], fromConfig: [])
+    let start = Date().addingTimeInterval(-240)
+    let (staging, id) = try JobWriter.makeStagingDirectory(config: config, startedAt: start)
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000))
+    buffer.frameLength = 16_000
+    buffer.floatChannelData![0].update(repeating: 0.1, count: 16_000)
+    for (name, seconds) in [("mic.wav", mic), ("sys.wav", meeting)] {
+        let file = try AVAudioFile(forWriting: staging.appendingPathComponent(name), settings: format.settings)
+        for _ in 0..<seconds { try file.write(from: buffer) }
+    }
+    var messages = [String]()
+    let controller = RecordingController(config: config) { title, _ in messages.append(title) }
+    for name in ["mic.wav", "sys.wav"] {
+        try fm.setAttributes([.modificationDate: start], ofItemAtPath: staging.appendingPathComponent(name).path)
+        controller.recoverOrphans()
+        if name == "mic.wav" { #expect(!controller.isSaving) }
+    }
+    if max(mic, meeting) < 30 {
+        #expect(!controller.isSaving)
+        #expect(fm.fileExists(atPath: staging.path))
+        return
+    }
+    #expect(controller.isSaving)
+    controller.recoverOrphans()
+    controller.prepareToQuit()
+    await controller.waitForSaves()
+    #expect(!controller.isSaving)
+    #expect(messages == ["Recovered a recording"])
+    let job = config.inbox.appendingPathComponent(id)
+    let data = try Data(contentsOf: job.appendingPathComponent("meta.json"))
+    let meta = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(meta["ended_at"] as? String == JobWriter.iso8601(start.addingTimeInterval(Double(max(mic, meeting)))))
+    #expect((meta["tracks"] as? [[String: Any]])?.count == 2)
+    let sys = try AVAudioFile(forReading: job.appendingPathComponent("sys.wav"))
+    #expect(sys.length == Int64(meeting * 16_000))
 }

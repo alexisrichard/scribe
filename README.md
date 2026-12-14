@@ -130,7 +130,7 @@ against the publisher's metadata before changing it.
   **re-grant after every rebuild** (run it once from Terminal and click Allow). Denied access
   is tolerated: notes render untitled.
 - launchd agents get **no** access to `~/Documents`/Desktop/Downloads — this is why bootstrap
-  installs the runtime under `~/.local/share/scribe` and copies binaries to `~/.local/bin`.
+  installs a versioned runtime under `~/.local/share/scribe` and links its tools into `~/.local/bin`.
 
 Phase 2 (capture daemon) will add: microphone, audio-capture. Record what actually appears.
 
@@ -143,3 +143,10 @@ Items & Extensions; an opt-out there is never undone on the next launch.
 
 Deliberately **not** a LaunchAgent, unlike the pipeline worker: launchd as the responsible
 process is the silent-TCC trap in `Specs/01`. See D-22.
+
+## Update recovery
+
+Bootstrap prepares the tools and the Python environment in a new release folder.
+It checks the app signature and runs the configuration check before and after the app swap.
+A failed startup check, worker registration or launch request restores the previous files.
+If Scribe is already running, finish your meeting. Quit Scribe and reopen it to use the update.

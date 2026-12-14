@@ -52,8 +52,7 @@ codesign --verify --strict --verbose=1 "$APP" 2>&1 | sed 's/^/    /'
 
 if [[ "${1:-}" == "--install" ]]; then
     step "installing to /Applications"
-    rm -rf "/Applications/$APP_NAME.app"
-    cp -R "$APP" "/Applications/$APP_NAME.app"
+    python3 "$REPO/scripts/activate.py" "$APP"
     echo "    /Applications/$APP_NAME.app"
 fi
 

@@ -57,10 +57,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let startup = controller?.startup else { return .terminateNow }
-        controller?.endCapture()
+        guard let controller else { return .terminateNow }
+        controller.prepareToQuit()
+        guard controller.startup != nil || controller.isSaving else { return .terminateNow }
         Task {
-            await startup.value
+            await controller.waitForSaves()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -121,6 +122,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 // New audio, staging directories and logs are private to the current account.
 umask(0o077)
+
+// Exercise startup without opening devices, registering login or showing UI.
+if CommandLine.arguments.contains("--check-install") {
+    do {
+        _ = try Config.load()
+        exit(EXIT_SUCCESS)
+    } catch {
+        FileHandle.standardError.write(Data("Scribe cannot load its configuration.\n".utf8))
+        exit(EXIT_FAILURE)
+    }
+}
 
 // --self-test <bundle-id> [seconds]: run a real capture through the production
 // CaptureEngine and report per-track signal, then exit. Exists because a tap can

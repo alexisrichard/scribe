@@ -60,7 +60,7 @@ enum JobWriter {
                 "sample_rate": Int(result.sampleRate),
                 "channels": track.channels,
             ]
-            if let digest = sha256(track.url) { entry["sha256"] = digest }
+            entry["sha256"] = try sha256(track.url)
             tracks.append(entry)
         }
 
@@ -70,13 +70,15 @@ enum JobWriter {
         // `stages.diarize` gates on `roles == ["single"]` exactly. A lone "mic"
         // track skips diarization AND takes ROLE_LABELS["mic"] == "Me", so every
         // voice in the room is published as Alexis — worse than unlabelled.
+        guard !tracks.isEmpty, tracks.count != 1 || tracks[0]["role"] as? String != "sys" else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
         if tracks.count == 1, tracks[0]["role"] as? String == "mic" {
             let from = staging.appendingPathComponent(CaptureEngine.dualMicFilename)
             let to = staging.appendingPathComponent(CaptureEngine.singleFilename)
             try FileManager.default.moveItem(at: from, to: to)
             tracks[0]["file"] = CaptureEngine.singleFilename
             tracks[0]["role"] = "single"
-            tracks[0]["sha256"] = sha256(to) as Any
             Log.warn("only the mic track survived — relabelling as role \"single\" "
                    + "so the pipeline diarizes it instead of attributing the room to Me")
         }
@@ -180,11 +182,11 @@ enum JobWriter {
         return formatter.string(from: date)
     }
 
-    private static func sha256(_ url: URL) -> String? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+    private static func sha256(_ url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
             hasher.update(data: chunk)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()

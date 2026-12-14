@@ -23,6 +23,8 @@ own first token `from: 60`). Re-verify on every whisper.cpp upgrade.
 - launchd agent `com.alexisrichard.scribe.worker`: `WatchPaths` on `inbox/` plus a 600 s
   `StartInterval` tick as a safety net (WatchPaths misses events under load; the tick also
   retries jobs deferred during a recording).
+- Scan the inbox once per sorted batch. Recheck recording, metadata and discard requests before each claim.
+  Scan again after the batch to pick up new arrivals.
 - Exclusive lock at `~/.local/state/scribe/worker.lock` (flock). One job at a time.
 - **Refuses to start a job while the capture daemon is recording**, via the state file
   `~/.local/state/scribe/recording.json`:
@@ -206,8 +208,10 @@ Encode to Opus (stereo: mic=left, sys=right, so the sides stay separable; mono f
   passed. Found by adversarial review, fixed, and verified with an 85 s/342 s pair.
 
 ### 9. cleanup
-Job folder → `done/`; pruned after `done_keep_days` (default 3). The source wavs live on in
-`done/` for that window as a final safety margin after archive verification.
+The worker keeps originals in `done/` for `done_keep_days` (default 3).
+Before removal, it checks the archived mix, metadata and transcript against the recorded SHA-256 values.
+An unavailable or changed archive blocks removal. The worker warns once and retries on each pass.
+`scribe status` shows the warning. Only `retention --apply` records intentional expiry of the matching mix.
 
 ---
 

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .config import Config
-from .util import utc_now
+from .util import atomic_write_json, sha256_file, utc_now
 
 log = logging.getLogger("scribe")
 
@@ -99,6 +99,11 @@ def run_retention(cfg: Config, apply: bool = False) -> int:
         # Recheck the archive immediately before applying the selection.
         if not _eligible(cfg, target, utc_now() - timedelta(days=cfg.retention_audio_days)):
             continue
+        # Bind explicit expiry to this mix. The worker keeps any local copy
+        # when audio disappears without a matching retention request.
+        if (cfg.done / target.parent.name).is_dir():
+            atomic_write_json(target.parent / ".audio-expired.json",
+                              {"job_id": target.parent.name, "sha256": sha256_file(target)})
         target.unlink()
         freed += size_mb
         deleted += 1

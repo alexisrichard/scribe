@@ -424,10 +424,16 @@ These are the second weekend of work. Budget for them.
   but verify rather than trust.
 - **The tapped app quits mid-meeting.** Finalize the job cleanly; do not leave a zero-byte file.
 - **Sleep / wake.** A closed lid mid-meeting must not corrupt the in-progress files.
-- **Disk full.** Detect early and stop with a clear notification rather than writing garbage.
+- **Disk capacity.** Check free space on the recording volume every five seconds.
+  Subtract 64 MiB from the estimate. Use the actual sample rate and the channel count across all tracks.
+  Warn once at ten minutes and once at two minutes. A write error still stops capture.
+- **Background save.** Stop audio and clear the recording indicator first.
+  Compute hashes and query the calendar in a background task. Show “Saving” while idle.
+  A new recording can start during the save. Quit waits for pending saves.
 - **Daemon crash mid-recording.** Files written incrementally should still be a valid job — on
   next launch, the app checks for orphaned recordings. It repeats this check every ten minutes when idle.
-  It keeps recordings with an uncertain duration. A pending discard takes priority over recovery.
+  Wait for all tracks to stay quiet for 60 seconds. Use the longest track for the duration threshold.
+  Keep uncertain recordings for review. A pending discard takes priority over recovery.
 
 ---
 

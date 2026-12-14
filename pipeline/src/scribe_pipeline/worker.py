@@ -124,6 +124,19 @@ def process_job(cfg: Config, job: Job) -> None:
         job.mark_stage(stage_name, **(result or {}))
 
 
+def _pending(cfg: Config):
+    """Scan once per sorted batch. Recheck each job before the claim."""
+    while not recording_active(cfg):
+        pending = jobs.scan_inbox(cfg)
+        if not pending:
+            return
+        for path in pending:
+            if recording_active(cfg):
+                return
+            if (path / "meta.json").is_file() and not jobs.discard_requested(cfg, path):
+                yield path
+
+
 def drain(cfg: Config) -> int:
     """Process everything in inbox/. Returns the number of jobs completed."""
     for directory in cfg.job_dirs():
@@ -141,18 +154,12 @@ def drain(cfg: Config) -> int:
         jobs.prune_done(cfg)
         _sweep_tmp(cfg)
 
-        while True:
-            if recording_active(cfg):
-                log.info("capture daemon is recording — deferring (will retry on next tick)")
-                break
-            pending = jobs.scan_inbox(cfg)
-            if not pending:
-                break
+        for path in _pending(cfg):
             try:
-                job = jobs.claim(cfg, pending[0])
+                job = jobs.claim(cfg, path)
             except FileNotFoundError:
                 # The capture app can withdraw a job between the scan and the rename.
-                if pending[0].exists():
+                if path.exists():
                     raise
                 continue
             try:

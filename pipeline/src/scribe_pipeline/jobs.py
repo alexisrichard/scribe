@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import diagnostics
 from .config import Config
-from .util import atomic_write_json, iso_utc, notify, read_json, utc_now
+from .util import atomic_write_json, iso_utc, notify, read_json, sha256_file, utc_now
 
 log = logging.getLogger("scribe")
 
@@ -97,7 +97,7 @@ def scan_inbox(cfg: Config) -> list[Path]:
         return []
     ready = [
         p for p in cfg.inbox.iterdir()
-        if p.is_dir() and (p / "meta.json").exists() and not discard_requested(cfg, p)
+        if p.is_dir() and (p / "meta.json").is_file() and not discard_requested(cfg, p)
     ]
     return sorted(ready, key=lambda p: p.name)
 
@@ -154,18 +154,69 @@ def to_done(cfg: Config, job: Job) -> None:
     log.info("%s done", job.id)
 
 
+def _verified_archive(cfg: Config, job: Job) -> bool:
+    """Check the current destination against the local archive checkpoint."""
+    try:
+        record = job.progress()["stages"]["archive"]
+        hashes = record["sha256"]
+        folder = cfg.archive / job.id[:4] / job.id
+        if (Path(record["dest"]) != folder or job.meta()["job_id"] != job.id
+                or sha256_file(job.meta_path) != hashes["meta.json"]):
+            return False
+        if any(p.is_symlink() or p.is_junction() for p in (folder.parent, folder)):
+            return False
+        for name in ("meta.json", "transcript.json", "mix.opus"):
+            path = folder / name
+            if not isinstance(hashes[name], str) or len(hashes[name]) != 64:
+                return False
+            if path.is_symlink() or path.is_junction():
+                return False
+            if name == "mix.opus" and not path.exists():
+                # Only an explicit retention pass can explain a missing mix.
+                receipt = read_json(folder / ".audio-expired.json")
+                if receipt != {"job_id": job.id, "sha256": hashes[name]}:
+                    return False
+            elif not path.is_file() or sha256_file(path) != hashes[name]:
+                return False
+        return True
+    except (OSError, KeyError, ValueError, TypeError):
+        return False
+
+
 def prune_done(cfg: Config) -> int:
-    """Drop done/ entries older than the retention window (the job folder only —
-    the archive copy is verified before a job ever reaches done/)."""
-    if not cfg.done.exists():
-        return 0
+    """Keep local originals until the archive verifies again."""
     import shutil
     import time
+
     cutoff = time.time() - cfg.done_keep_days * 86400
     pruned = 0
+    blocked = False
+    if not cfg.done.exists():
+        return 0
     for p in cfg.done.iterdir():
-        if p.is_dir() and p.stat().st_mtime < cutoff:
+        try:
+            if (not p.is_dir() or p.is_symlink() or p.is_junction()
+                    or p.stat().st_mtime >= cutoff):
+                continue
+            if not _verified_archive(cfg, Job(p)):
+                blocked = True
+                log.warning("archive check failed for %s, keeping local audio for retry", p.name)
+                continue
             shutil.rmtree(p)
             log.info("pruned %s from done/", p.name)
             pruned += 1
+        except OSError:
+            log.warning("could not prune %s from done/, will retry next run", p.name)
+
+    # Report one incident until the destination verifies again.
+    marker = cfg.state_dir / "archive-check-pending"
+    try:
+        if not blocked:
+            marker.unlink(missing_ok=True)
+        elif not marker.exists():
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+            notify("Scribe archive needs attention", "Check the archive. Scribe kept the local recordings.")
+    except OSError:
+        log.warning("could not update the archive warning")
     return pruned

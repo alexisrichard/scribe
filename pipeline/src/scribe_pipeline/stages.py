@@ -697,6 +697,7 @@ def _store_archive(cfg: Config, job: Job, mix: Path, dest_dir: Path, source_dura
     for source in (mix, job.work / "transcript.json", job.meta_path):
         checksums[source.name] = _copy_verified(source, dest_dir / source.name)
 
+    (dest_dir / ".audio-expired.json").unlink(missing_ok=True)
     _verify_mix_duration(cfg, dest_dir / "mix.opus", source_duration)
 
     return {"dest": str(dest_dir), "sha256": checksums, "duration_s": source_duration}

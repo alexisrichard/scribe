@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import ScribeCapture
@@ -97,4 +98,48 @@ func startupProtectsTheWorkerAndRespondsToUserActions(action: String) async thro
     if action == "panic" { #expect(messages == ["Recording discarded"]) }
     if action == "failure" { #expect(messages == ["Recording did not start"]) }
     if action == "stop" { #expect(messages.isEmpty) }
+}
+
+@MainActor
+@Test func aPreviousSaveCannotClearTheNextWorkerGate() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    var config = startupConfig(root)
+    config.minDurationS = 0.5
+    let (staging, savedID) = try JobWriter.makeStagingDirectory(config: config, startedAt: Date())
+    let audio = staging.appendingPathComponent(CaptureEngine.singleFilename)
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+    do {
+        let file = try AVAudioFile(forWriting: audio, settings: format.settings)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000))
+        buffer.frameLength = 16_000
+        buffer.floatChannelData![0].update(repeating: 0.1, count: 16_000)
+        try file.write(from: buffer)
+    }
+    try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-90)], ofItemAtPath: audio.path)
+    let controller = RecordingController(config: config, notify: { _, _ in }, openAudio: { _, _, _ in
+        // Model a second device that is still starting when the previous job moves.
+        try await Task.sleep(for: .seconds(30))
+        throw CaptureError.noInputDevice
+    })
+    controller.recoverOrphans()
+    #expect(controller.isSaving)
+    controller.startInPerson()
+    let startup = try #require(controller.startup)
+    defer { startup.cancel() }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while controller.isSaving && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(!controller.isSaving)
+    #expect(fm.fileExists(atPath: config.inbox.appendingPathComponent(savedID + "/meta.json").path))
+    #expect(controller.isRecording)
+    let data = try Data(contentsOf: config.recordingState)
+    let gate = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(gate["recording"] as? Bool == true)
+    #expect(gate["job_id"] as? String != savedID)
+    controller.prepareToQuit()
+    await controller.waitForSaves()
+    #expect(!controller.isRecording)
 }
