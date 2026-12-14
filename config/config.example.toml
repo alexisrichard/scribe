@@ -29,6 +29,9 @@ engine = "whisper"
 
 [transcribe.whisper]
 binary     = "whisper-cli"                                   # brew install whisper-cpp
+# For a custom local model, set its trusted digest. Bootstrap will only verify it.
+# model_sha256 = "<64 hex digits>"
+# vad_model_sha256 = "<64 hex digits>"
 model      = "~/whisper-models/ggml-large-v3-turbo.bin"      # turbo beat large-v3 on this audio
 vad_model  = "~/whisper-models/ggml-silero-v5.1.2.bin"       # D-11: mandatory for whisper paths
 threads    = 8
@@ -68,6 +71,7 @@ models_dir = "~/.local/share/scribe/models"
 # titanet beat eres2net on both recordings where both were measured (eres2net
 # collapsed on one, D-20/D-21). titanet still merges some similar voices
 # (memory: diarization-limits). Change only with evidence.
+# embedding_model_sha256 = "<64 hex digits>"  # custom local model only
 embedding_model = "nemo_en_titanet_small.onnx"
 
 [echo]

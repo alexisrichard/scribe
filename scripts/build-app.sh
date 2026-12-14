@@ -41,14 +41,14 @@ if [[ -n "${IDENTITY:-}" ]]; then
         --sign "$IDENTITY" \
         --entitlements "$REPO/swift/Sources/ScribeCapture/ScribeCapture.entitlements" \
         "$APP"
-    echo "    signed with Apple Development identity $IDENTITY"
+    echo "    signed with Apple Development identity"
 else
     codesign --force --sign - \
         --entitlements "$REPO/swift/Sources/ScribeCapture/ScribeCapture.entitlements" \
         "$APP"
     print -P "%F{yellow}    WARNING: ad-hoc signature — TCC grants will reset on every rebuild.%f"
 fi
-codesign --verify --verbose=1 "$APP" 2>&1 | sed 's/^/    /'
+codesign --verify --strict --verbose=1 "$APP" 2>&1 | sed 's/^/    /'
 
 if [[ "${1:-}" == "--install" ]]; then
     step "installing to /Applications"

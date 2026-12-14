@@ -51,10 +51,10 @@ enum LoginItem {
     static func enable() -> Bool {
         do {
             try SMAppService.mainApp.register()
-            Log.info("login item registered (\(Bundle.main.bundleURL.path))")
+            Log.info("login item registered")
             return true
         } catch {
-            Log.error("could not register login item: \(error.localizedDescription)")
+            Log.error("could not register login item: code \((error as NSError).code)")
             return false
         }
     }
@@ -66,7 +66,7 @@ enum LoginItem {
             Log.info("login item unregistered")
             return true
         } catch {
-            Log.error("could not unregister login item: \(error.localizedDescription)")
+            Log.error("could not unregister login item: code \((error as NSError).code)")
             return false
         }
     }
@@ -100,7 +100,7 @@ enum LoginItem {
         } catch {
             // Not fatal, but it must not be silent: a missing marker means the next
             // launch re-registers, which is precisely what this file exists to prevent.
-            Log.error("could not write \(marker.path): \(error.localizedDescription) — "
+            Log.error("could not write login marker: code \((error as NSError).code) — "
                     + "start-at-login may be re-enabled on the next launch")
         }
     }

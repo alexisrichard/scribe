@@ -14,7 +14,12 @@ log = logging.getLogger("scribe")
 
 
 class ToolError(Exception):
-    """A shelled-out tool failed."""
+    """Only the diagnostic code and an optional index can enter a failure report."""
+
+    def __init__(self, message: str, *, code: str = "tool", segment: int | None = None):
+        super().__init__(message)
+        self.code = code
+        self.segment = segment
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -54,17 +59,17 @@ def sha256_file(path: Path) -> str:
 
 
 def run(cmd: list[str], timeout_s: float | None = None) -> subprocess.CompletedProcess:
-    """Run a tool, raising ToolError with its stderr on failure."""
-    log.debug("run: %s", " ".join(cmd))
+    """Run a tool, discarding diagnostic output that can contain speech."""
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=timeout_s)
     except FileNotFoundError:
-        raise ToolError(f"tool not found: {cmd[0]}") from None
+        raise ToolError("tool not found, check the configured executable") from None
+    except OSError:
+        raise ToolError("cannot run the configured tool") from None
     except subprocess.TimeoutExpired:
-        raise ToolError(f"tool timed out after {timeout_s}s: {' '.join(cmd)}") from None
+        raise ToolError(f"tool timed out after {timeout_s}s", code="timeout") from None
     if proc.returncode != 0:
-        stderr = proc.stderr.strip()
-        raise ToolError(f"{cmd[0]} exited {proc.returncode}: {stderr[-2000:]}")
+        raise ToolError(f"tool exited with code {proc.returncode}")
     return proc
 
 
@@ -78,7 +83,7 @@ def ffprobe_duration_s(ffprobe: str, audio: Path) -> float:
     try:
         return float(proc.stdout.strip())
     except ValueError:
-        raise ToolError(f"ffprobe returned no duration for {audio}") from None
+        raise ToolError("ffprobe returned no duration") from None
 
 
 def utc_now() -> datetime:
@@ -110,7 +115,7 @@ def notify(title: str, message: str) -> None:
             capture_output=True, timeout=10,
         )
     except Exception:
-        log.warning("notification failed: %s — %s", title, message)
+        log.warning("notification failed")
 
 
 def _esc(s: str) -> str:

@@ -412,7 +412,7 @@ enum Notifications {
     static func post(title: String, body: String,
                      completion: (@Sendable (Outcome) -> Void)? = nil) {
         // Synchronous, so the call is in the log even if the system never answers.
-        Log.info("notification (posting): \(title) — \(body)")
+        Log.info("notification (posting)")
         pending.enter()
         let finish: @Sendable (Outcome) -> Void = { outcome in
             completion?(outcome)
@@ -429,16 +429,16 @@ enum Notifications {
                     if settings.authorizationStatus == .authorized {
                         deliver(title: title, body: body, settings: settings, finish: finish)
                     } else {
-                        suppress(title: title, body: body, settings: describe(settings))
+                        suppress(settings: describe(settings))
                         finish(.suppressed)
                     }
                 }
             case .denied:
-                suppress(title: title, body: body, settings: describe(settings)
+                suppress(settings: describe(settings)
                          + " — allow scribe in System Settings → Notifications")
                 finish(.suppressed)
             @unknown default:
-                suppress(title: title, body: body, settings: describe(settings))
+                suppress(settings: describe(settings))
                 finish(.suppressed)
             }
         }
@@ -449,7 +449,7 @@ enum Notifications {
                                 completion: @escaping @Sendable (UNNotificationSettings) -> Void) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { granted, error in
             UNUserNotificationCenter.current().getNotificationSettings { settings in
-                let reason = error.map { " — \($0.localizedDescription)" } ?? ""
+                let reason = error.map { " — code \(($0 as NSError).code)" } ?? ""
                 let line = "notifications: authorization request (\(context)) granted=\(granted), "
                          + "\(describe(settings))\(reason)"
                 if granted { Log.info(line) } else { Log.warn(line) }
@@ -469,22 +469,21 @@ enum Notifications {
         let onScreen = settings.alertStyle != .none && settings.alertSetting == .enabled
         UNUserNotificationCenter.current().add(request) { error in
             if let error {
-                Log.error("notification (failed: \(error.localizedDescription); \(state)): "
-                        + "\(title) — \(body)")
+                Log.error("notification failed (\((error as NSError).code), \(state))")
                 finish(.suppressed)
             } else if onScreen {
-                Log.info("notification: \(title) — \(body)")
+                Log.info("notification delivered")
                 finish(.shown)
             } else {
                 Log.warn("notification (not on screen: \(state) — set a banner style in "
-                       + "System Settings → Notifications → scribe): \(title) — \(body)")
+                       + "System Settings → Notifications → scribe)")
                 finish(.silent)
             }
         }
     }
 
-    private static func suppress(title: String, body: String, settings: String) {
-        Log.warn("notification (suppressed: \(settings)): \(title) — \(body)")
+    private static func suppress(settings: String) {
+        Log.warn("notification (suppressed: \(settings))")
     }
 
     private static func describe(_ settings: UNNotificationSettings) -> String {

@@ -52,6 +52,34 @@ struct Config: Sendable {
         return URL(fileURLWithPath: ("~/.config/scribe/config.toml" as NSString).expandingTildeInPath)
     }
 
+    static func validateStorage(jobs: URL, state: URL, archive: URL?, vault: URL?) throws {
+        guard let vault else { return }
+        func components(_ url: URL) -> [String] {
+            // Foundation can leave the entire path unresolved when its last
+            // component is missing. Resolve the closest existing parent first.
+            var parent = url.standardizedFileURL
+            var missing: [String] = []
+            while parent.pathComponents.count > 1 && !FileManager.default.fileExists(atPath: parent.path) {
+                missing.append(parent.lastPathComponent)
+                parent.deleteLastPathComponent()
+            }
+            let resolved = parent.resolvingSymlinksInPath().pathComponents + missing.reversed()
+            return resolved.map { $0.lowercased() }
+        }
+        let notes = components(vault)
+        var directories = ["inbox", "processing", "done", "failed", ".tmp"].map {
+            jobs.appendingPathComponent($0)
+        }
+        directories.append(state)
+        if let archive { directories.append(archive) }
+        for directory in directories {
+            let path = components(directory)
+            if path.starts(with: notes) || notes.starts(with: path) {
+                throw ConfigError.overlap
+            }
+        }
+    }
+
     static func load() throws -> Config {
         let url = path()
         guard let text = try? String(contentsOf: url, encoding: .utf8) else {
@@ -81,9 +109,14 @@ struct Config: Sendable {
         if meetingApps != nil { fromConfig.insert("meeting_apps") }
         if !families.isEmpty { fromConfig.insert("families") }
 
+        let jobs = expand(jobsRoot)
+        let state = expand(toml.string("paths", "state_dir") ?? "~/.local/state/scribe")
+        try validateStorage(jobs: jobs, state: state,
+                            archive: toml.string("paths", "archive").map(expand),
+                            vault: toml.string("paths", "vault").map(expand))
         return Config(
-            jobsRoot: expand(jobsRoot),
-            stateDir: expand(toml.string("paths", "state_dir") ?? "~/.local/state/scribe"),
+            jobsRoot: jobs,
+            stateDir: state,
             calBinary: toml.string("tools", "cal") ?? "scribe-cal",
             quick: quick ?? defaultQuick,
             families: defaultFamilies.merging(families) { _, configured in configured },
@@ -168,9 +201,11 @@ struct Config: Sendable {
 enum ConfigError: LocalizedError {
     case missing(String)
     case missingKey(String)
+    case overlap
 
     var errorDescription: String? {
         switch self {
+        case .overlap: return "Keep the vault separate from job, archive and state folders."
         case .missing(let path): return "config not found at \(path) — run bootstrap.sh"
         case .missingKey(let key): return "config is missing \(key)"
         }

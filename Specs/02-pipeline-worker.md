@@ -30,11 +30,19 @@ own first token `from: 60`). Re-verify on every whisper.cpp upgrade.
   The daemon (Phase 2) must refresh `updated_at` while recording; a timestamp older than
   `recording_state_ttl_s` (default 300 s) is treated as *not recording* so a crashed daemon
   cannot wedge the pipeline. **Verified:** fresh state defers, stale state does not.
-- On startup: stale `processing/` jobs move back to `inbox/` (progress travels with them),
-  `done/` entries older than `done_keep_days` are pruned, abandoned `.tmp/` staging folders
-  older than a day are swept.
+- On startup, the worker moves stale processing jobs and their progress back to the inbox.
+  The worker prunes old done entries according to the retention setting.
+  It removes only manual import copies with the .scribe-import-copy marker after 24 hours.
+  It keeps capture folders and folders of unknown origin.
+- The worker checks recording state before each track and during each engine or language probe.
+  When capture starts, it stops the tool and defers the job. Completed tracks remain in the cache.
 - Logs to `~/.local/state/scribe/worker.log`. Anything landing in `failed/` writes a readable
-  `failure.json` and emits a user notification.
+  `failure.json` and emits a user notification. Failures contain a stage, a diagnostic code,
+  a fixed explanation, a timestamp and optionally a segment index. Keep speech, raw tool
+  output and note titles out of diagnostics. Use `scribe status --report` to share a summary
+  and `scribe status --storage` to review local paths and the size of failed jobs.
+  The worker keeps one previous log and rotates at 1 MiB or seven days. It expires
+  files aged 14 days or more at the next write. The agent keeps no second copy.
 - **The deployed runtime lives outside `~/Documents`** (`~/.local/share/scribe/venv`, binaries
   copied to `~/.local/bin`): launchd agents have no TCC grant for Documents and die with EPERM
   otherwise. Discovered the hard way; encoded in `bootstrap.sh`.
@@ -53,8 +61,10 @@ crash window (an existing note carrying the same `job_id` is adopted, not duplic
 ### 1. validate
 `meta.json` against `schemas/job-meta.schema.json` (packaged copy; parity with `Specs/` is
 itself a test). Track files must be bare filenames (no path escape), present, non-empty,
-checksums verified when present, roles unique, language mapped in config. Job id must match
-the folder name.
+checksums verified when present and language mapped in config. Job ID must match
+the folder name. The v1 schema accepts Mac, Windows, USB and manual jobs. A Windows
+capture can include `process_name`. A job must have one `single` track or a `mic` and
+a `sys` track. Check the roles again when a previous worker completed validation.
 
 ### 2. probe
 `ffprobe` duration per track; longest must clear `min_duration_s` (default 30 s — below that
@@ -165,6 +175,10 @@ layer is LLM-treated notes). LiveSync must never see a partial file.
 Name collisions get `-2` suffixes; same-job re-publish is detected via frontmatter `job_id`.
 
 ### 8. archive
+
+Before reusing a cached mix, verify its duration. If it is unreadable or truncated,
+rebuild it from the original tracks. Check the temporary encode before moving it into
+place. The checks on the archive destination still apply.
 Encode to Opus (stereo: mic=left, sys=right, so the sides stay separable; mono for single) at
 `opus_bitrate` (D-14), then copy `mix.opus`, `transcript.json`, `meta.json` to
 `<archive>/<year>/<job-id>/`.
@@ -188,7 +202,8 @@ Job folder → `done/`; pruned after `done_keep_days` (default 3). The source wa
 `scribe retention` — separate pass, not per-job.
 
 - `mix.opus` expires at `audio_days` (default 90, D-14); age comes from the job-id timestamp,
-  not file mtime (mtime changes when the archive moves disks).
+  with a strict UTC cutoff. The job ID must be complete and agree with the archive
+  year and the v1 metadata. Skip ambiguous entries and repeat the check before deletion.
 - `transcript.json`, `meta.json`, vault notes: forever. The delete path is hard-restricted to
   the audio filename.
 - **Dry-run is the default**; deletion requires `--apply`. Verified: dry run touches nothing.
@@ -214,6 +229,9 @@ scribe process --mic a.wav --sys b.wav   # dual-track manual enqueue
 scribe worker        # drain the inbox (what launchd runs)
 scribe retention [--apply]
 ```
+
+With `--run`, return 0 for completion, 1 for failure or unconfirmed completion, and 3
+if this job is still waiting or in progress. The count of other jobs has no effect.
 
 `scribe process` enqueues source `"manual"` (schema updated): assembles in `.tmp/`, writes
 `meta.json` last, atomic-renames into `inbox/` — the same contract as every capture source.

@@ -6,8 +6,11 @@ unrecoverable; deletion requires an explicit --apply.
 
 from __future__ import annotations
 
+import json
 import logging
-from datetime import timedelta
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from .config import Config
 from .util import utc_now
@@ -18,32 +21,44 @@ AUDIO_NAME = "mix.opus"
 KEEP_FOREVER = {"transcript.json", "meta.json"}
 
 
+def _eligible(cfg: Config, audio: Path, cutoff: datetime) -> bool:
+    """Only a matching v1 folder and metadata can authorize audio expiry."""
+    job = audio.parent
+    year = job.parent
+    metadata = job / "meta.json"
+    try:
+        if (year.parent != cfg.archive or audio.name != AUDIO_NAME
+                or any(p.is_symlink() or p.is_junction() for p in (year, job, audio, metadata))
+                or not audio.is_file() or not metadata.is_file()
+                or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z-[a-z0-9]{6}", job.name)
+                or year.name != job.name[:4]):
+            raise ValueError
+        stamp = datetime.strptime(job.name[:-7], "%Y-%m-%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+        meta = json.loads(metadata.read_text(encoding="utf-8"))
+        if not isinstance(meta, dict) or meta.get("schema_version") != 1 or meta.get("job_id") != job.name:
+            raise ValueError
+        start = datetime.fromisoformat(meta["started_at"])
+        if start.tzinfo is None or start.astimezone(timezone.utc).replace(microsecond=0) != stamp:
+            raise ValueError
+        return start < cutoff
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        log.warning("retention skipped an archive with an unverified date or identity")
+        return False
+
+
 def expired_audio(cfg: Config) -> list[tuple[str, float]]:
-    """(relative path, size MB) of archive audio older than the retention window.
-
-    Age comes from the job folder name (its ISO8601 UTC start), not file mtime —
-    mtime changes when the archive is moved to a new disk.
-    """
+    """Return only verified recordings strictly older than the UTC cutoff."""
     cutoff = utc_now() - timedelta(days=cfg.retention_audio_days)
-    cutoff_prefix = cutoff.strftime("%Y-%m-%dT%H%M%SZ")
-
     expired = []
     if not cfg.archive.exists():
         return expired
-    for year_dir in sorted(cfg.archive.iterdir()):
-        if not year_dir.is_dir():
+    for year in sorted(cfg.archive.iterdir()):
+        if not year.is_dir() or year.is_symlink() or year.is_junction():
             continue
-        for job_dir in sorted(year_dir.iterdir()):
-            if not job_dir.is_dir():
-                continue
-            audio = job_dir / AUDIO_NAME
-            if not audio.exists():
-                continue
-            # Job folder names sort chronologically by construction.
-            if job_dir.name < cutoff_prefix:
-                expired.append(
-                    (str(audio.relative_to(cfg.archive)), audio.stat().st_size / 1e6)
-                )
+        for job in sorted(year.iterdir()):
+            audio = job / AUDIO_NAME
+            if audio.exists() and _eligible(cfg, audio, cutoff):
+                expired.append((audio.relative_to(cfg.archive).as_posix(), audio.stat().st_size / 1e6))
     return expired
 
 
@@ -65,14 +80,19 @@ def run_retention(cfg: Config, apply: bool = False) -> int:
         return 0
 
     deleted = 0
-    for rel_path, _ in candidates:
+    freed = 0.0
+    for rel_path, size_mb in candidates:
         target = cfg.archive / rel_path
         if target.name != AUDIO_NAME or target.name in KEEP_FOREVER:
             # Belt and braces: this pass may only ever touch audio.
             log.error("retention refused to delete non-audio path: %s", target)
             continue
+        # Recheck the archive immediately before applying the selection.
+        if not _eligible(cfg, target, utc_now() - timedelta(days=cfg.retention_audio_days)):
+            continue
         target.unlink()
+        freed += size_mb
         deleted += 1
         log.info("retention deleted %s", rel_path)
-    print(f"deleted {deleted} file(s), {total_mb:.1f} MB freed")
+    print(f"deleted {deleted} file(s), {freed:.1f} MB freed")
     return deleted

@@ -5,6 +5,7 @@
 
 import AppKit
 import Carbon.HIToolbox
+import Darwin
 import Foundation
 
 @MainActor
@@ -23,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         try? FileManager.default.createDirectory(at: config.stateDir, withIntermediateDirectories: true)
         Log.fileURL = config.log
-        Log.info("scribe capture starting (jobs root: \(config.jobsRoot.path))")
+        Log.info("scribe capture starting")
         // Effective values AND where each came from. The defaults mirror the
         // shipped example config, so a knob that failed to parse reads back as
         // the value you meant — "(default)" is the only tell.
@@ -107,6 +108,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 }
+
+// New audio, staging directories and logs are private to the current account.
+umask(0o077)
 
 // --self-test <bundle-id> [seconds]: run a real capture through the production
 // CaptureEngine and report per-track signal, then exit. Exists because a tap can

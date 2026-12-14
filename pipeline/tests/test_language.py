@@ -14,7 +14,7 @@ from scribe_pipeline.util import ToolError
 
 def fake_run_factory(per_locale: dict, duration: float = 600.0):
     """Simulates ffmpeg (touch output) and scribe-transcribe (canned scores)."""
-    def fake_run(cmd, timeout_s=None):
+    def fake_run(cmd, timeout_s=None, **kwargs):
         if cmd[0] == "ffmpeg":
             Path(cmd[-1]).write_bytes(b"RIFF")
             return None

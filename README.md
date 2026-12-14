@@ -27,6 +27,65 @@ bootstrap.sh    whole stack from a fresh checkout, idempotent
 
 Then run the "Remaining manual steps" it prints (calendar permission).
 
+## Storage and diagnostics
+
+Keep recordings, the archive and the state directory on local storage outside the vault.
+Scribe checks the folders at startup. The vault receives Markdown transcripts. Anyone
+with access through sync, a backup or an assistant can read them. Scribe cannot detect
+every folder monitored by other software.
+
+- `scribe status --storage` shows the local paths and the size of failed jobs. A failed
+  job can contain the only copy of a recording. Review it locally before deleting anything.
+- `scribe status --report` prints JSON with queue counts and failure details limited to
+  job ID, stage, diagnostic code and an optional segment index. Review before sharing.
+  The job ID includes the recording time. The report excludes paths and meeting content.
+- `worker.log` and `capture.log` rotate weekly or around 1 MiB, keeping one previous file.
+  On the next write, Scribe removes logs at least 14 days old. Older installations may
+  have written sensitive information into logs and failure reports. Their contents are
+  never rewritten by the reporting command.
+
+## Processing and recovery
+
+`scribe process` returns 0 after it queues the input. With `--run`, the result applies to
+that job even if the worker handles other recordings.
+
+| Exit code | Result |
+| --- | --- |
+| 0 | The job finished. |
+| 1 | Enqueue or processing failed, or completion could not be confirmed. Check `scribe status`. |
+| 3 | The job is still queued or in progress. Keep its ID. Do not enqueue it a second time. |
+
+Both apps accept v1 jobs from macOS, Windows, USB and manual import. They deploy separate
+copies of the schema. Each recording must have one `single` track or a `mic` and a `sys`
+track. For an older one-track job labelled `mic`, check the original first. If it contains
+the whole room, import the original as a single file with `scribe process <file> --language fr`
+using the correct language. If a meeting track is missing, recover that track first.
+Keep the failed job until you verify the new note and archive.
+
+The worker checks a cached mix before reuse and rebuilds it from the originals if needed.
+`scribe retention` previews expiry. Only `--apply` deletes audio. The archive year, job ID
+and UTC start in v1 metadata must agree. Scribe skips ambiguous entries for manual review.
+
+## Model verification
+
+Bootstrap uses the locked Python dependencies and checks the SHA-256 of each selected
+Whisper, VAD and speaker model against [the pinned inventory](scripts/model-pins.json).
+It checks the cache before downloading and only replaces a managed model after a
+successful check. Apple speech assets remain managed by macOS.
+
+To verify the selected files offline after installation, run this from the checkout.
+
+```bash
+~/.local/share/scribe/venv/bin/python scripts/install_models.py --verify-only ~/.config/scribe/config.toml
+```
+
+For a local model, place the file yourself and configure its trusted SHA-256 using
+`model_sha256` or `vad_model_sha256` under `[transcribe.whisper]`, or
+`embedding_model_sha256` under `[diarize]`. These files are verified locally and
+never downloaded or replaced. Unknown filenames require an explicit digest.
+Keep model URLs and digests together when updating the inventory. Check the digest
+against the publisher's metadata before changing it.
+
 ## Permissions (TCC) observed on macOS 26.5.1
 
 - `whisper-cli` (default engine, D-21): no TCC surface at all — it reads a file the worker

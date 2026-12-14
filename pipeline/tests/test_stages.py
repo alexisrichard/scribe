@@ -248,12 +248,13 @@ class TestStateMachine:
         monkeypatch.setattr(jobs, "notify", lambda t, m: notifications.append((t, m)))
 
         job = make_job(cfg)
-        jobs_mod.to_failed(cfg, job, stage="transcribe", error="boom")
+        jobs_mod.to_failed(cfg, job, stage="transcribe", error=RuntimeError("boom"))
 
         failed_dir = cfg.failed / job.id
         failure = json.loads((failed_dir / "failure.json").read_text())
         assert failure["stage"] == "transcribe"
-        assert failure["error"] == "boom"
+        assert failure["code"] == "failed"
+        assert failure["error"] and "boom" not in failure["error"]
         assert notifications and job.id in notifications[0][1]
 
 

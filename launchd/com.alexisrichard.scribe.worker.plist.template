@@ -26,10 +26,7 @@
 	<integer>600</integer>
 	<key>RunAtLoad</key>
 	<true/>
-	<key>StandardOutPath</key>
-	<string>__HOME__/.local/state/scribe/launchd.out.log</string>
-	<key>StandardErrorPath</key>
-	<string>__HOME__/.local/state/scribe/launchd.err.log</string>
+	<!-- The worker owns its rotating log. Do not retain a second unbounded copy. -->
 	<!-- Interactive = run at full speed on performance cores. Both Background and
 	     Adaptive kept CPU-bound work on efficiency cores (measured 4-6x slower
 	     diarization). The no-contention-with-live-meetings invariant is enforced

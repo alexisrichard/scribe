@@ -16,11 +16,10 @@
 import AVFoundation
 import CoreAudio
 import Foundation
+import Synchronization
 
-/// State shared with the realtime IO thread. `@unchecked Sendable` because the
-/// HAL calls the block on its own thread and Swift cannot prove our discipline:
-/// the IO thread is the only writer of the file handles, and control-thread
-/// access happens only after AudioDeviceStop.
+/// Only the audio callback writes the tracks and the session statistics.
+/// The watchdog reads atomic snapshots until AudioDeviceStop returns.
 final class CaptureSink: @unchecked Sendable {
     let micFile: AVAudioFile
     /// nil in mic-only mode — an in-person meeting has no app to tap.
@@ -34,8 +33,35 @@ final class CaptureSink: @unchecked Sendable {
     // no error (spike finding). Measured, not assumed.
     var micPeak: Float = 0
     var sysPeak: Float = 0
-    var sysWindowPeak: Float = 0
-    var writeError: String?
+    let progress = Atomic<Int64>(0)
+    private let window = Atomic<UInt32>(0)
+    private let failed = Atomic<Bool>(false)
+    private var firstError: String?
+
+    var writeError: String? {
+        get { failed.load(ordering: .acquiring) ? firstError : nil }
+        set {
+            // The callback publishes the first error once. It never changes it.
+            guard firstError == nil, let newValue else { return }
+            firstError = newValue
+            failed.store(true, ordering: .releasing)
+        }
+    }
+
+    var sysWindowPeak: Float {
+        get { Float(bitPattern: window.load(ordering: .relaxed)) }
+        set { window.store(newValue.bitPattern, ordering: .relaxed) }
+    }
+
+    func takeWindowPeak() -> Float {
+        Float(bitPattern: window.exchange(0, ordering: .relaxed))
+    }
+
+    func recordSystemPeak(_ peak: Float) {
+        sysPeak = max(sysPeak, peak)
+        // The callback is the only producer. The watchdog can only reset to zero.
+        if peak > sysWindowPeak { sysWindowPeak = peak }
+    }
     /// nil in mic-only mode: there is no tap buffer and the IO block must not
     /// go looking for one. Non-nil is the verified index of the tap buffer.
     let tapBufferIndex: Int?
@@ -337,17 +363,9 @@ final class CaptureEngine {
          AVLinearPCMIsNonInterleaved: false]
     }
 
-    /// Live progress, for the controller's stall watchdog. Reading these while
-    /// the IO thread writes is benign (monotonic counter, single writer) and is
-    /// the only mid-flight read in the design.
-    var currentFrameCount: AVAudioFramePosition { sink?.micFrames ?? 0 }
+    var currentFrameCount: AVAudioFramePosition { sink?.progress.load(ordering: .relaxed) ?? 0 }
     var currentWriteError: String? { sink?.writeError }
-    /// Rolling peak of the tap track since the last reset. The watchdog uses it
-    /// to notice the far end going silent mid-meeting — a helper process can be
-    /// replaced after the tap was built, and the start-time process list is a
-    /// snapshot. `stop()`'s all-recording peak cannot see that.
-    var currentSysPeak: Float { sink?.sysWindowPeak ?? 0 }
-    func resetSysWindowPeak() { sink?.sysWindowPeak = 0 }
+    func takeSysWindowPeak() -> Float { sink?.takeWindowPeak() ?? 0 }
 
     /// One recorded track, as the job contract sees it. The engine is the only
     /// thing that knows the real channel count, so it reports it rather than
@@ -490,6 +508,7 @@ nonisolated func makeCaptureBlock(_ sink: CaptureSink) -> AudioDeviceIOBlock {
             }
             write(bufferList[0], to: sink.micFile, format: sink.micFormat,
                   frames: &sink.micFrames, peak: &sink.micPeak, sink: sink)
+            sink.progress.store(sink.micFrames, ordering: .relaxed)
             return
         }
         // Indices were derived from the aggregate's verified stream layout at
@@ -503,9 +522,11 @@ nonisolated func makeCaptureBlock(_ sink: CaptureSink) -> AudioDeviceIOBlock {
         }
         write(bufferList[0], to: sink.micFile, format: sink.micFormat,
               frames: &sink.micFrames, peak: &sink.micPeak, sink: sink)
+        sink.progress.store(sink.micFrames, ordering: .relaxed)
+        var bufferPeak: Float = 0
         write(bufferList[tapBufferIndex], to: sysFile, format: sysFormat,
-              frames: &sink.sysFrames, peak: &sink.sysPeak, sink: sink)
-        if sink.sysPeak > sink.sysWindowPeak { sink.sysWindowPeak = sink.sysPeak }
+              frames: &sink.sysFrames, peak: &bufferPeak, sink: sink)
+        sink.recordSystemPeak(bufferPeak)
     }
 }
 

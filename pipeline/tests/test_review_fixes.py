@@ -182,3 +182,44 @@ class TestSmallFixes:
         result = _split_sentences(
             {"start": 0.0, "end": 1.3, "text": "Voyons M. Dupont demain.", "words": words})
         assert len(result) == 1
+
+
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="requires ffmpeg")
+@pytest.mark.parametrize("cache", ["truncated", "unreadable"])
+def test_archive_rebuilds_an_invalid_mix_once(cfg, monkeypatch, cache):
+    from scribe_pipeline import stages
+    job = make_job(cfg)
+    job.work.mkdir()
+    for name in ("mic.wav", "sys.wav"):
+        write_silence_wav(job.path / name, 6.0)
+    (job.work / "transcript.json").write_text("{}")
+    mix = job.work / "mix.opus"
+    if cache == "truncated":
+        _encode_mix(cfg, job, job.meta(), mix, duration_s=1.0)
+    else:
+        mix.write_bytes(b"unfinished")
+    stages.archive(cfg, job)
+    destination = cfg.archive / job.id[:4] / job.id / "mix.opus"
+    assert ffprobe_duration_s(cfg.tool_ffprobe, destination) >= 5.9
+    assert mix.read_bytes() == destination.read_bytes()
+    monkeypatch.setattr(stages, "_encode_mix", lambda *args: pytest.fail("valid mix re-encoded"))
+    stages.archive(cfg, job)
+    assert all((job.path / name).exists() for name in ("mic.wav", "sys.wav"))
+
+
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="requires ffmpeg")
+def test_invalid_reencode_preserves_previous_archive_and_sources(cfg, monkeypatch):
+    from scribe_pipeline import stages
+    job = make_job(cfg)
+    job.work.mkdir()
+    for name in ("mic.wav", "sys.wav"):
+        write_silence_wav(job.path / name, 6.0)
+    dest = cfg.archive / job.id[:4] / job.id / "mix.opus"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(b"previous")
+    monkeypatch.setattr(stages, "run", lambda cmd, **kw: Path(cmd[-1]).write_bytes(b"invalid"))
+    with pytest.raises(stages.ToolError):
+        stages.archive(cfg, job)
+    assert dest.read_bytes() == b"previous"
+    assert not (job.work / ".mix.opus.tmp").exists()
+    assert all((job.path / name).exists() for name in ("mic.wav", "sys.wav"))

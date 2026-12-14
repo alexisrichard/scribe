@@ -40,10 +40,12 @@ step "installing Python pipeline into $RUNTIME/venv"
 # --reinstall-package: uv otherwise reuses the cached wheel while the version
 # number is unchanged, silently deploying stale code.
 (cd "$REPO/pipeline" && UV_PROJECT_ENVIRONMENT="$RUNTIME/venv" \
-    uv sync --no-editable --reinstall-package scribe-pipeline)
+    uv sync --frozen --no-dev --no-editable --reinstall-package scribe-pipeline)
 ln -sf "$RUNTIME/venv/bin/scribe" "$BIN_DIR/scribe"
 
 step "config"
+previous_umask=$(umask)
+umask 077
 mkdir -p "$CONFIG_DIR" "$STATE_DIR"
 if [[ ! -f "$CONFIG_DIR/config.toml" ]]; then
     cp "$REPO/config/config.example.toml" "$CONFIG_DIR/config.toml"
@@ -55,6 +57,9 @@ if [[ ! -f "$CONFIG_DIR/glossary.txt" ]]; then
     cp "$REPO/config/glossary.example.txt" "$CONFIG_DIR/glossary.txt"
     echo "    created $CONFIG_DIR/glossary.txt — append names as they come up"
 fi
+
+step "verifying configured models"
+"$RUNTIME/venv/bin/python" "$REPO/scripts/install_models.py" "$CONFIG_DIR/config.toml"
 
 # Config is the single source of truth for paths — read them back out of it
 # rather than assuming ~/Scribe, so an edited config keeps launchd in sync.
@@ -74,8 +79,10 @@ PY
 step "job directories ($JOBS_ROOT)"
 mkdir -p "$JOBS_ROOT"/{inbox,processing,done,failed,.tmp} "$ARCHIVE_DIR"
 
+umask "$previous_umask"
+
 step "transcription engine"
-# Engine, and the whisper paths, come from config — single source of truth.
+# Engine, binary and locales come from config — single source of truth.
 ENGINE_CFG=$("$RUNTIME/venv/bin/python" - <<'CFG'
 import os, tomllib
 with open(os.path.expanduser("~/.config/scribe/config.toml"), "rb") as f:
@@ -84,17 +91,13 @@ t = cfg.get("transcribe", {})
 w = t.get("whisper", {})
 print(t.get("engine", "whisper"))
 print(w.get("binary", "whisper-cli"))
-print(os.path.expanduser(w.get("model", "~/whisper-models/ggml-large-v3-turbo.bin")))
-print(os.path.expanduser(w.get("vad_model", "~/whisper-models/ggml-silero-v5.1.2.bin")))
 print(" ".join(t.get("locales", {"fr": "fr-FR"}).values()))
 CFG
 )
 ENGINE_LINES=(${(f)ENGINE_CFG})
 ENGINE=$ENGINE_LINES[1]
 WHISPER_BIN=$ENGINE_LINES[2]
-WHISPER_MODEL=$ENGINE_LINES[3]
-WHISPER_VAD=$ENGINE_LINES[4]
-LOCALES=(${=ENGINE_LINES[5]})
+LOCALES=(${=ENGINE_LINES[3]})
 
 # An existing config predating D-21 has no [transcribe].engine key. It now
 # resolves to "whisper" — say so loudly rather than silently changing which
@@ -108,19 +111,6 @@ if [[ "$ENGINE" == "whisper" ]]; then
     # D-21. Re-run bootstrap after switching [transcribe].engine — each engine
     # fetches only what it needs.
     command -v "$WHISPER_BIN" >/dev/null || brew install whisper-cpp
-    mkdir -p "${WHISPER_MODEL:h}" "${WHISPER_VAD:h}"
-    # Download to temp then move: an interrupted download must never leave a
-    # partial file that the existence guard then trusts forever.
-    if [[ ! -f "$WHISPER_MODEL" ]]; then
-        curl -fL --retry 3 -o "$WHISPER_MODEL.part" \
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${WHISPER_MODEL:t}"
-        mv "$WHISPER_MODEL.part" "$WHISPER_MODEL"
-    fi
-    if [[ ! -f "$WHISPER_VAD" ]]; then
-        curl -fL --retry 3 -o "$WHISPER_VAD.part" \
-            "https://huggingface.co/ggml-org/whisper-vad/resolve/main/${WHISPER_VAD:t}"
-        mv "$WHISPER_VAD.part" "$WHISPER_VAD"
-    fi
 fi
 
 # SpeechAnalyzer locale models are provisioned for BOTH engines, not just the
@@ -133,22 +123,7 @@ for locale in $LOCALES; do
     "$BIN_DIR/scribe-transcribe" --prepare --locale "$locale"
 done
 
-step "diarization models"
-# models_dir comes from config ([diarize].models_dir) — single source of truth.
-MODELS_DIR=$("$RUNTIME/venv/bin/python" - <<'PY'
-import os, tomllib
-with open(os.path.expanduser("~/.config/scribe/config.toml"), "rb") as f:
-    cfg = tomllib.load(f)
-print(os.path.expanduser(cfg.get("diarize", {}).get("models_dir", "~/.local/share/scribe/models")))
-PY
-)
-mkdir -p "$MODELS_DIR"
-# curl --fail + download-to-temp-then-move: a failed or interrupted download
-# must never leave a partial file that the existence guard then trusts forever.
-if [[ ! -f "$MODELS_DIR/nemo_en_titanet_small.onnx" ]]; then
-    curl -fL --retry 3 -o "$MODELS_DIR/.titanet.tmp" https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx
-    mv "$MODELS_DIR/.titanet.tmp" "$MODELS_DIR/nemo_en_titanet_small.onnx"
-fi
+step "linking ONNX Runtime"
 "$REPO/scripts/link-onnxruntime.sh" "$RUNTIME/venv"
 
 step "capture daemon (ScribeCapture.app)"

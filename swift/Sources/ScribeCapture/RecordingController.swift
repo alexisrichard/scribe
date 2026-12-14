@@ -29,20 +29,25 @@ final class RecordingController {
     private var watchdog: Timer?
     private var lastFrameCount: AVAudioFramePosition = 0
     private var stalledSince: Date?
-    private var sysQuietSince: Date?
-    private var warnedTapLost = false
+    private var silence = SystemSilenceMonitor()
     /// Why this capture is mic-only when the user did not ask for in-person.
     /// Persisted into meta.notes so the job records it, not just a notification.
     private var startupNote: String?
     private var instanceLock: Int32 = -1
 
-    static let ownerMarker = ".scribe-capture-owner"
+    private var recoveryTimer: Timer?
+    private var pendingDiscards = Set<String>()
 
     var isRecording: Bool { engine.isRunning }
     var recordingSince: Date? { engine.startedAt }
 
-    init(config: Config) {
+    private let notify: (String, String) -> Void
+
+    init(config: Config, notify: @escaping (String, String) -> Void = {
+        Notifications.post(title: $0, body: $1)
+    }) {
         self.config = config
+        self.notify = notify
     }
 
     /// False when another instance already owns the daemon role. Two instances
@@ -62,6 +67,10 @@ final class RecordingController {
 
     func start() {
         recoverOrphans()
+        recoveryTimer?.invalidate()
+        recoveryTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.recoverOrphans() }
+        }
         // Only clear the gate if it is not currently claiming a live recording:
         // clearing another instance's true would let the worker transcribe
         // during a meeting (invariant #3).
@@ -114,11 +123,11 @@ final class RecordingController {
         do {
             let (staging, jobID) = try JobWriter.makeStagingDirectory(config: config,
                                                                      startedAt: startedAt)
-            FileManager.default.createFile(
-                atPath: staging.appendingPathComponent(Self.ownerMarker).path, contents: nil)
             self.staging = staging
             self.jobID = jobID
             self.target = target
+            // Signal the worker before Core Audio starts writing samples.
+            writeRecordingState(recording: true, jobID: jobID)
             if let target {
                 try engine.start(target: target, directory: staging,
                                  blocklist: config.blocklist,
@@ -126,7 +135,6 @@ final class RecordingController {
             } else {
                 try engine.startMicOnly(directory: staging)
             }
-            writeRecordingState(recording: true, jobID: jobID)
             startHeartbeat()
             startWatchdog()
             delegate?.recordingStateChanged(isRecording: true, since: engine.startedAt)
@@ -134,8 +142,11 @@ final class RecordingController {
                 ?? "In person — microphone only"
             notify("Recording started", startupNote ?? what)
         } catch {
-            Log.error("capture failed to start: \(error.localizedDescription)")
-            if let staging { JobWriter.discard(staging: staging) }
+            Log.error("capture failed to start: code \((error as NSError).code)")
+            if let staging {
+                clearRecordingState()
+                JobWriter.discard(staging: staging)
+            }
             reset()
             notify("Recording did not start", error.localizedDescription)
         }
@@ -245,7 +256,7 @@ final class RecordingController {
             notify("Meeting captured", String(format: "%.0f min queued for transcription",
                                               result.duration / 60))
         } catch {
-            Log.error("failed to emit job: \(error.localizedDescription)")
+            Log.error("failed to emit job: code \((error as NSError).code)")
             notify("Could not queue the recording", error.localizedDescription)
         }
         reset()
@@ -259,10 +270,18 @@ final class RecordingController {
         stopHeartbeat()
         stopWatchdog()
         clearRecordingState()
-        JobWriter.discard(staging: staging)
+        let result = JobWriter.discard(staging: staging)
+        if result != .deleted { pendingDiscards.insert(staging.lastPathComponent) }
         reset()
         delegate?.recordingStateChanged(isRecording: false, since: nil)
-        notify("Recording discarded", "Nothing was saved.")
+        switch result {
+        case .deleted:
+            notify("Recording discarded", "Scribe deleted the recording.")
+        case .pending:
+            notify("Deletion pending", "Files remain. Scribe will try again when idle.")
+        case .failed:
+            notify("Deletion failed", "Scribe could not save the request. Check \(staging.path) before restarting.")
+        }
     }
 
     private func reset() {
@@ -282,15 +301,22 @@ final class RecordingController {
 
     /// A daemon killed mid-recording leaves a staging folder with valid,
     /// incrementally written audio. Finalize it rather than losing the meeting.
-    private func recoverOrphans() {
+    func recoverOrphans() {
+        guard !engine.isRunning else { return }
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: config.tmp, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
         for entry in entries where entry.hasDirectoryPath {
+            if pendingDiscards.contains(entry.lastPathComponent) || JobWriter.discardRequested(entry) {
+                if JobWriter.discard(staging: entry) == .deleted {
+                    pendingDiscards.remove(entry.lastPathComponent)
+                }
+                continue
+            }
             // .tmp/ is shared with `scribe process` staging. Only ever touch
             // folders this daemon created, and never delete anyone else's
             // in-flight work (review B4).
             guard FileManager.default.fileExists(
-                atPath: entry.appendingPathComponent(Self.ownerMarker).path) else { continue }
+                atPath: entry.appendingPathComponent(JobWriter.ownerMarker).path) else { continue }
             // A crashed in-person capture wrote audio.wav, not mic.wav. Looking
             // only for mic.wav would silently discard it.
             let dualMic = entry.appendingPathComponent(CaptureEngine.dualMicFilename)
@@ -302,8 +328,10 @@ final class RecordingController {
                 // Never delete a folder that still holds audio. Hard invariant
                 // #1 is about not losing source audio, and this branch used to
                 // discard a sys.wav-only staging folder outright.
-                let leftovers = (try? FileManager.default.contentsOfDirectory(
-                    atPath: entry.path))?.filter { $0.hasSuffix(".wav") } ?? []
+                guard let files = try? FileManager.default.contentsOfDirectory(atPath: entry.path) else {
+                    continue
+                }
+                let leftovers = files.filter { $0.lowercased().hasSuffix(".wav") }
                 if leftovers.isEmpty {
                     JobWriter.discard(staging: entry)
                 } else {
@@ -313,29 +341,25 @@ final class RecordingController {
                 continue
             }
             // Still being written? Not ours to recover yet.
-            let quietFor = Date().timeIntervalSince(
-                (try? FileManager.default.attributesOfItem(atPath: mic.path)[.modificationDate] as? Date)
-                    .flatMap { $0 } ?? Date.distantPast)
-            guard quietFor > 60 else {
-                Log.info("leaving \(entry.lastPathComponent) alone — written \(Int(quietFor))s ago")
-                continue
-            }
+            guard let modified = try? mic.resourceValues(forKeys: [.contentModificationDateKey])
+                    .contentModificationDate,
+                  Date().timeIntervalSince(modified) > 60 else { continue }
             let jobID = entry.lastPathComponent
-            let attributes = try? FileManager.default.attributesOfItem(atPath: mic.path)
-            let modified = (attributes?[.modificationDate] as? Date) ?? Date()
-            let started = parseJobIDDate(jobID) ?? modified
-            let duration = modified.timeIntervalSince(started)
-            guard duration >= config.minDurationS else {
-                JobWriter.discard(staging: entry)
+            let sysURL = entry.appendingPathComponent(CaptureEngine.sysFilename)
+            // A periodic retry must never delete audio on the basis of a clock adjustment.
+            guard let recovered = try? AVAudioFile(forReading: mic),
+                  recovered.fileFormat.sampleRate > 0 else {
+                Log.warn("cannot measure \(jobID), keeping the original")
                 continue
             }
-            // Read the real rate and channel count off the file rather than
-            // asserting them — the recovered job's meta must describe what is
-            // actually on disk.
-            let sysURL = entry.appendingPathComponent(CaptureEngine.sysFilename)
-            let recovered = try? AVAudioFile(forReading: mic)
-            let recoveredRate = recovered?.fileFormat.sampleRate ?? 48_000
-            let recoveredChannels = Int(recovered?.fileFormat.channelCount ?? 1)
+            let recoveredRate = recovered.fileFormat.sampleRate
+            let recoveredChannels = Int(recovered.fileFormat.channelCount)
+            let duration = Double(recovered.length) / recoveredRate
+            guard duration >= config.minDurationS else {
+                Log.warn("short or incomplete capture \(jobID), keeping the original")
+                continue
+            }
+            let started = parseJobIDDate(jobID) ?? modified.addingTimeInterval(-duration)
             let tracks: [CaptureEngine.Track] = isMicOnly
                 ? [CaptureEngine.Track(url: single, role: "single", channels: recoveredChannels)]
                 : [CaptureEngine.Track(url: dualMic, role: "mic", channels: recoveredChannels),
@@ -352,7 +376,7 @@ final class RecordingController {
             // overload check quiet, rather than inventing a level.
             let result = CaptureEngine.Result(
                 tracks: tracks,
-                startedAt: started, endedAt: modified, duration: duration,
+                startedAt: started, endedAt: started.addingTimeInterval(duration), duration: duration,
                 sampleRate: recoveredRate, micSilent: false,
                 micPeak: 0, sysPeak: 0, sysSilent: false,
                 writeError: nil)
@@ -366,13 +390,14 @@ final class RecordingController {
                 Log.info("recovered orphaned recording \(jobID)")
                 notify("Recovered a recording", "\(jobID) was finalized after an unclean exit.")
             } catch {
-                Log.error("could not recover \(jobID): \(error.localizedDescription)")
+                Log.error("could not recover \(jobID): code \((error as NSError).code)")
             }
         }
     }
 
     private func parseJobIDDate(_ jobID: String) -> Date? {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd'T'HHmmss'Z'"
         formatter.timeZone = TimeZone(identifier: "UTC")
         return formatter.date(from: String(jobID.prefix(18)))
@@ -388,8 +413,7 @@ final class RecordingController {
         watchdog?.invalidate()
         lastFrameCount = 0
         stalledSince = nil
-        sysQuietSince = nil
-        warnedTapLost = false
+        silence = SystemSilenceMonitor()
         let timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkProgress() }
         }
@@ -411,21 +435,11 @@ final class RecordingController {
         // Skipped entirely for a mic-only capture: there is no tap, so the peak
         // is permanently 0 and this would fire "lost the meeting audio" two
         // minutes into every in-person conversation.
-        if !engine.isMicOnly {
-            if engine.currentSysPeak > 0 {
-                sysQuietSince = nil
-                engine.resetSysWindowPeak()
-            } else if let quiet = sysQuietSince {
-                if !warnedTapLost, Date().timeIntervalSince(quiet) >= 120 {
-                    warnedTapLost = true
-                    Log.error("tap has carried no audio for 2 minutes — helper restarted?")
-                    notify("Lost the meeting audio",
-                           "No audio from the meeting app for 2 minutes. If the call continues, "
-                         + "stop and start the recording again.")
-                }
-            } else {
-                sysQuietSince = Date()
-            }
+        if !engine.isMicOnly && silence.shouldWarn(peak: engine.takeSysWindowPeak(), now: .now) {
+            Log.error("tap has carried no audio for 2 minutes — helper restarted?")
+            notify("Lost the meeting audio",
+                   "No audio from the meeting app for 2 minutes. If the call continues, "
+                 + "stop and start the recording again.")
         }
 
         let frames = engine.currentFrameCount
@@ -483,7 +497,7 @@ final class RecordingController {
         } catch {
             // If this file cannot be written the worker may transcribe during a
             // live meeting (invariant #3). Never fail silently.
-            Log.error("cannot write recording state: \(error.localizedDescription)")
+            Log.error("cannot write recording state: code \((error as NSError).code)")
             notify("Cannot signal the pipeline",
                    "recording.json is not writable. Transcription can run during meetings.")
         }
@@ -492,9 +506,25 @@ final class RecordingController {
     private func clearRecordingState() {
         writeRecordingState(recording: false, jobID: nil)
     }
-
-    private func notify(_ title: String, _ body: String) {
-        Notifications.post(title: title, body: body)
-    }
 }
 
+/// Show one warning per session. A change to the system clock must not affect the delay.
+struct SystemSilenceMonitor {
+    private var quietSince: ContinuousClock.Instant?
+    private var warned = false
+
+    mutating func shouldWarn(peak: Float, now: ContinuousClock.Instant) -> Bool {
+        guard !warned else { return false }
+        if peak > 0 {
+            quietSince = nil
+        } else if let quietSince {
+            if now - quietSince >= .seconds(120) {
+                warned = true
+                return true
+            }
+        } else {
+            quietSince = now
+        }
+        return false
+    }
+}

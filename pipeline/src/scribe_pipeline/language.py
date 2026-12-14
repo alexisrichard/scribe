@@ -15,7 +15,8 @@ import tempfile
 from pathlib import Path
 
 from .config import Config
-from .util import ToolError, run
+from .recording import run
+from .util import ToolError
 
 log = logging.getLogger("scribe")
 
@@ -70,7 +71,7 @@ def detect_language(cfg: Config, audio: Path) -> tuple[str, dict]:
                 cfg.tool_ffmpeg, "-y", "-loglevel", "error",
                 "-ss", f"{offset:.1f}", "-t", f"{length:.1f}",
                 "-i", str(audio), "-ar", "16000", "-ac", "1", str(window),
-            ], timeout_s=120)
+            ], cfg=cfg, timeout_s=120)
             windows.append(window)
 
         concat_list = Path(tmp) / "windows.txt"
@@ -80,7 +81,7 @@ def detect_language(cfg: Config, audio: Path) -> tuple[str, dict]:
             cfg.tool_ffmpeg, "-y", "-loglevel", "error",
             "-f", "concat", "-safe", "0", "-i", str(concat_list),
             "-c", "copy", str(sample),
-        ], timeout_s=120)
+        ], cfg=cfg, timeout_s=120)
 
         for language, locale in cfg.locales.items():
             out = Path(tmp) / f"probe-{language}.json"
@@ -96,7 +97,7 @@ def detect_language(cfg: Config, audio: Path) -> tuple[str, dict]:
                     "--audio", str(sample),
                     "--locale", locale,
                     "--output", str(out),
-                ], timeout_s=900)
+                ], cfg=cfg, timeout_s=900)
             except ToolError as e:
                 # Fail CLOSED: a dead probe must disqualify the detection, not
                 # compete as a 0.0 score — else the surviving language "wins"

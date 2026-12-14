@@ -9,6 +9,8 @@ import Foundation
 
 enum JobWriter {
     static let schemaVersion = 1
+    static let ownerMarker = ".scribe-capture-owner"
+    static let discardedMarker = ".scribe-capture-discarded"
 
     /// A staging directory on the same filesystem as inbox/, so the final move
     /// is a rename and not a copy.
@@ -18,6 +20,7 @@ enum JobWriter {
         try FileManager.default.createDirectory(at: config.inbox, withIntermediateDirectories: true)
         let staging = config.tmp.appendingPathComponent(jobID)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        try Data().write(to: staging.appendingPathComponent(ownerMarker), options: .atomic)
         return (staging, jobID)
     }
 
@@ -112,10 +115,50 @@ enum JobWriter {
         return jobID
     }
 
-    /// Panic path: no job, no residue.
-    static func discard(staging: URL) {
-        try? FileManager.default.removeItem(at: staging)
-        Log.info("discarded \(staging.lastPathComponent)")
+    enum DiscardResult { case deleted, pending, failed }
+
+    // A recursive delete can remove any marker inside the folder before it fails.
+    static func discardRequest(_ staging: URL) -> URL {
+        staging.deletingLastPathComponent().appendingPathComponent(".discard-" + staging.lastPathComponent)
+    }
+
+    static func discardRequested(_ staging: URL) -> Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: discardRequest(staging).path)
+            || fm.fileExists(atPath: staging.appendingPathComponent(discardedMarker).path)
+    }
+
+    @discardableResult
+    static func discard(staging: URL,
+                        remove: (URL) throws -> Void = FileManager.default.removeItem(at:)) -> DiscardResult {
+        let request = discardRequest(staging)
+        let fm = FileManager.default
+        do {
+            try Data().write(to: request, options: .atomic)
+        } catch {
+            // If the parent is read-only, revoke ownership inside the folder.
+            do {
+                try fm.moveItem(at: staging.appendingPathComponent(ownerMarker),
+                                to: staging.appendingPathComponent(discardedMarker))
+            } catch {
+                Log.warn("cannot mark discard of \(staging.lastPathComponent): \(error)")
+            }
+        }
+        do {
+            try remove(staging)
+        } catch {
+            Log.error("cannot delete \(staging.lastPathComponent): \(error)")
+        }
+        do {
+            _ = try fm.attributesOfItem(atPath: staging.path)
+        } catch CocoaError.fileReadNoSuchFile {
+            try? fm.removeItem(at: request)
+            Log.info("discarded \(staging.lastPathComponent)")
+            return .deleted
+        } catch {
+            Log.error("cannot confirm deletion of \(staging.lastPathComponent): \(error)")
+        }
+        return discardRequested(staging) ? .pending : .failed
     }
 
     static func iso8601(_ date: Date) -> String {
@@ -156,7 +199,7 @@ enum CalendarLookup {
         do {
             try process.run()
         } catch {
-            Log.warn("scribe-cal unavailable (\(error.localizedDescription)); note will be untitled")
+            Log.warn("scribe-cal unavailable (code \((error as NSError).code)); note will be untitled")
             return nil
         }
         // A first-run TCC prompt makes scribe-cal block until a human clicks.

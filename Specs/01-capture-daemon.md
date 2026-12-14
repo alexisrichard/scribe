@@ -426,7 +426,8 @@ These are the second weekend of work. Budget for them.
 - **Sleep / wake.** A closed lid mid-meeting must not corrupt the in-progress files.
 - **Disk full.** Detect early and stop with a clear notification rather than writing garbage.
 - **Daemon crash mid-recording.** Files written incrementally should still be a valid job — on
-  next launch, detect an orphaned in-progress folder and finalize it into `inbox/`.
+  next launch, the app checks for orphaned recordings. It repeats this check every ten minutes when idle.
+  It keeps recordings with an uncertain duration. A pending discard takes priority over recovery.
 
 ---
 
@@ -478,7 +479,8 @@ Deliberately minimal. Three requirements:
    PROJECT_BRIEF, knowing whether you are recording must never require thinking. Distinct icon,
    not a subtle colour shift.
 2. **A global hotkey for stop-and-discard.** Panic button. Stops immediately and deletes the
-   in-progress files without producing a job.
+   in-progress files without producing a job. The app verifies deletion before it reports success.
+   If a file remains, the app reports the failure and retries when idle.
 3. **Three explicit start items plus stop/discard** (D-23): "Teams meeting", "In person
    meeting", "Other ▸". Start items are hidden while recording and stop/discard hidden while
    idle, so the menu never offers an action that would silently do nothing. The in-person item

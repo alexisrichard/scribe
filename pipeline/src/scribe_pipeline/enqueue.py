@@ -73,6 +73,8 @@ def enqueue(
         directory.mkdir(parents=True, exist_ok=True)
     staging = cfg.tmp / job_id
     staging.mkdir()
+    marker = staging / ".scribe-import-copy"
+    marker.touch()
 
     tracks = []
     for path, name, role in sources:
@@ -94,5 +96,6 @@ def enqueue(
         **({"num_speakers": num_speakers} if num_speakers else {}),
     })
 
+    marker.unlink()
     staging.rename(cfg.inbox / job_id)
     return job_id

@@ -133,13 +133,35 @@ enum Log {
         FileHandle.standardError.write(line.data(using: .utf8)!)
         queue.async {
             guard let url = fileURL else { return }
-            if let handle = try? FileHandle(forWritingTo: url) {
-                handle.seekToEndOfFile()
-                handle.write(line.data(using: .utf8)!)
-                try? handle.close()
-            } else {
-                try? line.write(to: url, atomically: true, encoding: .utf8)
+            try? append(Data(line.utf8), to: url)
+        }
+    }
+
+    /// Keep a single previous log. Enforce expiry when the app next writes.
+    static func append(_ line: Data, to url: URL, now: Date = Date()) throws {
+        let fm = FileManager.default
+        let previous = url.appendingPathExtension("1")
+        let week: TimeInterval = 7 * 24 * 3600
+        for path in [previous, url] where fm.fileExists(atPath: path.path) {
+            let attributes = try fm.attributesOfItem(atPath: path.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                throw CocoaError(.fileWriteUnknown)
             }
+            let age = now.timeIntervalSince(attributes[.creationDate] as? Date ?? now)
+            if age >= 2 * week {
+                try fm.removeItem(at: path)
+            } else if path == url && (age >= week || (attributes[.size] as? Int ?? 0) >= 1_048_576) {
+                // Both files live in the state directory. POSIX rename replaces only the old log.
+                guard rename(url.path, previous.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            }
+        }
+        if fm.fileExists(atPath: url.path) {
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: line)
+        } else {
+            try line.write(to: url, options: .atomic)
         }
     }
 }

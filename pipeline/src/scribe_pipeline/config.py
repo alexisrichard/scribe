@@ -73,6 +73,25 @@ class Config:
     opus_bitrate: str = "32k"
     retention_audio_days: int = 90
 
+    def __post_init__(self) -> None:
+        # The vault can sync to other devices. It must contain only notes.
+        # macOS usually treats case variants as the same directory, including
+        # when one of the directories has not been created yet.
+        vault = Path(str(self.vault.resolve()).casefold())
+        for directory in [*self.job_dirs(), self.archive, self.state_dir]:
+            private = Path(str(directory.resolve()).casefold())
+            if private.is_relative_to(vault) or vault.is_relative_to(private):
+                raise ConfigError("Keep the vault separate from job, archive and state folders.")
+        self.transcript_directory()
+
+    def transcript_directory(self, year: str = "") -> Path:
+        subdir = Path(self.vault_transcripts_subdir)
+        target = self.vault / subdir / year
+        if (subdir.is_absolute() or ".." in subdir.parts
+                or not target.resolve().is_relative_to(self.vault.resolve())):
+            raise ConfigError("Use a relative transcript folder inside the vault.")
+        return target
+
     @property
     def inbox(self) -> Path:
         return self.jobs_root / "inbox"

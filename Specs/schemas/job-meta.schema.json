@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://scribe.local/schemas/job-meta.schema.json",
   "title": "scribe job metadata",
-  "description": "Written last into a job folder; its presence is the completion signal. See Guidelines/ARCHITECTURE.md.",
+  "description": "Written last into a job folder; its presence is the completion signal.",
   "type": "object",
   "required": [
     "schema_version",
@@ -18,7 +18,7 @@
     "schema_version": {
       "type": "integer",
       "const": 1,
-      "description": "Mandatory. The mac and usb sources will diverge; version the contract."
+      "description": "Mandatory. Capture sources diverge over time; version the contract."
     },
     "job_id": {
       "type": "string",
@@ -29,9 +29,10 @@
       "enum": [
         "mac",
         "usb",
-        "manual"
+        "manual",
+        "windows"
       ],
-      "description": "manual = hand-enqueued via `scribe process`; treated like usb (no daemon fields) but with an exact clock."
+      "description": "mac = macOS capture app; windows = Windows capture app; manual = hand-enqueued via `scribe process`, treated like usb (no capture-app fields) but with an exact clock."
     },
     "started_at": {
       "type": "string",
@@ -47,7 +48,7 @@
         "user",
         "derived-from-mtime"
       ],
-      "description": "Provenance of started_at/ended_at. Phone exports only carry export time; 'derived-from-mtime' tells treatment the date is suspect. Mac capture is 'exact'."
+      "description": "Provenance of started_at/ended_at. Phone exports only carry export time; 'derived-from-mtime' tells a reader that the date is suspect. Live capture (mac, windows) is 'exact'."
     },
     "tracks": {
       "type": "array",
@@ -82,12 +83,13 @@
             "type": "string"
           }
         }
-      }
+      },
+      "description": "One single track, or one mic track plus one sys track in either order. The worker checks this before transcription."
     },
     "language": {
       "type": "string",
       "default": "fr",
-      "description": "Pinned before transcription, always (D-10). May be chosen by the measured detection step with a confidence floor (D-20)."
+      "description": "Pinned before transcription, always (D-10). Must be a key of the config's [transcribe.locales]."
     },
     "language_source": {
       "enum": [
@@ -95,15 +97,19 @@
         "detected",
         "default"
       ],
-      "description": "How the language pin was chosen. 'default' = the capture side only knew the configured default; the pipeline then runs measured detection (D-20) and re-pins if confident. Never a silent guess."
+      "description": "Origin of the language pin. macOS can use measured detection. Windows uses a declared language or an explicit default."
     },
     "trigger_app": {
       "type": "string",
-      "description": "mac only. Human-readable name of the app that acquired the mic."
+      "description": "mac and windows. Human-readable name of the captured app."
     },
     "bundle_id": {
       "type": "string",
       "description": "mac only. The tapped process."
+    },
+    "process_name": {
+      "type": "string",
+      "description": "Windows capture only. Executable name of the captured process tree root."
     },
     "device_id": {
       "type": "string",
@@ -118,7 +124,7 @@
         "object",
         "null"
       ],
-      "description": "Null when no event matched. Ambiguous matches attach all candidates rather than guessing (Spec 02, stage 5).",
+      "description": "Null when no event matched. Ambiguous matches attach all candidates rather than guessing (pipeline stage 5, enrich).",
       "properties": {
         "event_id": {
           "type": "string"

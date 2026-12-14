@@ -541,7 +541,7 @@ def test_whisper_command_pins_the_two_non_negotiables(cfg: Config, tmp_path: Pat
 
     calls = []
 
-    def fake_run(cmd, timeout_s=None):
+    def fake_run(cmd, timeout_s=None, **kwargs):
         calls.append(cmd)
         if cmd[0] == "whisper-cli":
             prefix = Path(cmd[cmd.index("-of") + 1])
@@ -590,7 +590,7 @@ def test_apple_command_is_unchanged_by_the_engine_abstraction(cfg: Config, tmp_p
     out = tmp_path / "transcript-single.json"
     calls = []
 
-    def fake_run(cmd, timeout_s=None):
+    def fake_run(cmd, timeout_s=None, **kwargs):
         calls.append((cmd, timeout_s))
         out.write_text(json.dumps({"engine": "apple-speechanalyzer", "locale": "fr-FR",
                                    "audio_duration_s": 60.0, "elapsed_s": 1.0, "segments": []}))
@@ -616,7 +616,7 @@ def test_whisper_downsample_survives_interruption(cfg: Config, tmp_path: Path, m
                         "whisper_model": model, "whisper_vad_model": vad})
     work_prefix = tmp_path / "whisper-single"
 
-    def die(cmd, timeout_s=None):
+    def die(cmd, timeout_s=None, **kwargs):
         Path(cmd[-1]).write_bytes(b"RIFF truncated")
         raise ToolError("interrupted")
 

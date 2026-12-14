@@ -10,6 +10,7 @@ let package = Package(
         // wraps it in the signed .app bundle TCC requires (D-16).
         .executableTarget(name: "ScribeCapture", path: "Sources/ScribeCapture",
                           exclude: ["Info.plist", "ScribeCapture.entitlements", "AppIcon.icns"]),
+        .testTarget(name: "ScribeCaptureTests", dependencies: ["ScribeCapture"]),
         .executableTarget(
             name: "scribe-capture-probe",
             path: "Sources/scribe-capture-probe",

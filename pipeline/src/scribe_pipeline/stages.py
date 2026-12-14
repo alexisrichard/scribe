@@ -19,6 +19,7 @@ from __future__ import annotations
 import importlib.resources
 import json
 import logging
+import math
 import shutil
 from pathlib import Path
 
@@ -27,6 +28,7 @@ import jsonschema
 from . import engines, quality
 from .config import Config
 from .jobs import Job
+from .recording import JobDeferred, require_idle
 from .util import (
     ToolError,
     atomic_write_json,
@@ -52,6 +54,16 @@ def _load_schema() -> dict:
 
 
 # --- 1. validate -------------------------------------------------------------
+
+def validate_track_roles(meta: dict) -> list[str]:
+    """Never label a room recording as the user's own words."""
+    roles = [track["role"] for track in meta["tracks"]]
+    if len(set(roles)) != len(roles):
+        raise StageError(f"duplicate track roles: {roles}")
+    if sorted(roles) not in (["single"], ["mic", "sys"]):
+        raise StageError(f"track roles must be ['single'] or ['mic', 'sys'], got {roles}")
+    return roles
+
 
 def validate(cfg: Config, job: Job) -> dict:
     try:
@@ -84,10 +96,9 @@ def validate(cfg: Config, job: Job) -> dict:
                     f"checksum mismatch on {track['file']}: meta says {expected[:12]}…, file is {actual[:12]}…"
                 )
 
-    roles = [t["role"] for t in meta["tracks"]]
-    if len(set(roles)) != len(roles):
-        raise StageError(f"duplicate track roles: {roles}")
+    roles = validate_track_roles(meta)
 
+    # Only a configured language can reach the engine (D-10).
     if meta["language"] not in cfg.locales:
         raise StageError(
             f"language '{meta['language']}' has no locale mapping in config [transcribe.locales]"
@@ -148,6 +159,7 @@ def transcribe(cfg: Config, job: Job) -> dict:
             stats[role] = "cached"
             continue
 
+        require_idle(cfg)
         result = engines.transcribe_track(
             cfg, job.path / track["file"],
             language=language, locale=locale, out=out,
@@ -241,16 +253,19 @@ def _resolve_language(cfg: Config, job: Job, meta: dict) -> tuple[str, dict | No
                        reverse=True)
         order.sort(key=lambda track: 0 if track["role"] == "sys" else 1)
         for track in order:
+            require_idle(cfg)
             try:
                 language, scores = detect_language(cfg, job.path / track["file"])
                 detected = {"language": language, "scores": scores, "track": track["role"]}
                 log.info("%s: language detected as %s from %s (meta had default %s)",
                          job.id, language, track["role"], meta["language"])
                 break
-            except LanguageDetectionError as e:
-                log.info("%s: detection inconclusive on %s (%s)", job.id, track["role"], e)
-            except Exception as e:  # noqa: BLE001 — enhancer, never fails the job
-                log.warning("%s: detection failed on %s (%s)", job.id, track["role"], e)
+            except JobDeferred:
+                raise
+            except LanguageDetectionError:
+                log.info("%s: detection inconclusive on %s", job.id, track["role"])
+            except Exception:  # noqa: BLE001 — enhancer, never fails the job
+                log.warning("%s: detection failed on %s", job.id, track["role"])
         if detected is None:
             language = meta["language"]
             log.warning("%s: detection gave no answer on any track, keeping configured "
@@ -284,7 +299,7 @@ def diarize(cfg: Config, job: Job) -> dict:
     if not cfg.diarize_enabled:
         return {"skipped": "disabled in config"}
 
-    from .diarize import run_diarization
+    from .diarize import MissingModel, run_diarization
 
     track = meta["tracks"][0]
     audio = job.path / track["file"]
@@ -297,9 +312,12 @@ def diarize(cfg: Config, job: Job) -> dict:
                  for segment in transcript["segments"]
                  for s in _split_sentences(segment)]
         turns = run_diarization(cfg, audio, spans, num_speakers)
-    except Exception as e:  # noqa: BLE001 — quality enhancer, never fails the job
-        log.warning("%s: diarization failed (%s); transcript stays unlabelled", job.id, e)
-        return {"skipped": f"failed: {e}"}
+    except MissingModel:
+        log.warning("%s: speaker model missing", job.id)
+        return {"skipped": "failed: speaker model missing"}
+    except Exception:  # noqa: BLE001 — quality enhancer, never fails the job
+        log.warning("%s: diarization failed, transcript stays unlabelled", job.id)
+        return {"skipped": "failed: diarization"}
     if not turns:
         log.warning("%s: diarization produced no turns; transcript stays unlabelled", job.id)
         return {"skipped": "no turns"}
@@ -424,10 +442,9 @@ def suppress_echo(cfg: Config, job: Job) -> dict:
     try:
         from .echo import detect
         result = detect(cfg, job, meta)
-    except Exception as error:                                # noqa: BLE001
-        log.warning("%s: echo detection failed (%s); transcript keeps both copies",
-                    job.id, error)
-        return {"skipped": f"failed: {error}"}
+    except Exception:  # noqa: BLE001
+        log.warning("%s: echo detection failed, transcript keeps both copies", job.id)
+        return {"skipped": "failed: echo detection"}
 
     if "suppressed" not in result:
         return result
@@ -474,8 +491,8 @@ def _lookup_calendar(cfg: Config, started, ended) -> dict | None:
     window_to = iso_utc(ended + timedelta(seconds=cfg.calendar_slack_s))
     try:
         proc = run([cfg.tool_cal, "--from", window_from, "--to", window_to], timeout_s=60)
-    except ToolError as e:
-        log.warning("calendar lookup unavailable (%s); note will be untitled", e)
+    except ToolError:
+        log.warning("calendar lookup unavailable, note will be untitled")
         return None
 
     events = json.loads(proc.stdout).get("events", [])
@@ -575,9 +592,11 @@ def publish(cfg: Config, job: Job) -> dict:
     meta = job.meta()
     year = job.id[:4]  # must match the archive path year (see render.py)
     note_name = (job.stage_result("render") or {})["note_name"]
+    if Path(note_name).name != note_name or Path(note_name).suffix != ".md":
+        raise StageError("Expected a Markdown filename for publication.")
     note_text = (job.work / "note.md").read_text(encoding="utf-8")
 
-    target_dir = cfg.vault / cfg.vault_transcripts_subdir / year
+    target_dir = cfg.transcript_directory(year)
     target_dir.mkdir(parents=True, exist_ok=True)
 
     target = target_dir / note_name
@@ -585,14 +604,14 @@ def publish(cfg: Config, job: Job) -> dict:
     counter = 2
     while target.exists():
         if f"job_id: {job.id}" in target.read_text(encoding="utf-8"):
-            log.info("%s: note already published as %s", job.id, target)
+            log.info("%s: note already published", job.id)
             return {"vault_path": str(target.relative_to(cfg.vault))}
         target = target_dir / f"{stem}-{counter}{suffix}"
         counter += 1
 
     from .util import atomic_write_text
     atomic_write_text(target, note_text)
-    log.info("%s: published %s", job.id, target)
+    log.info("%s: note published", job.id)
     return {"vault_path": str(target.relative_to(cfg.vault))}
 
 
@@ -617,13 +636,25 @@ def archive(cfg: Config, job: Job) -> dict:
     dest_dir = cfg.archive / year / job.id
     dest_dir.mkdir(parents=True, exist_ok=True)
 
-    source_duration = max(
-        ffprobe_duration_s(cfg.tool_ffprobe, job.path / t["file"]) for t in meta["tracks"]
-    )
-
+    durations = [ffprobe_duration_s(cfg.tool_ffprobe, job.path / track["file"])
+                 for track in meta["tracks"]]
+    if not all(math.isfinite(seconds) and seconds > 0 for seconds in durations):
+        raise ArchiveVerifyError("Cannot verify source duration.")
+    source_duration = max(durations)
     mix = job.work / "mix.opus"
-    if not mix.exists():
-        _encode_mix(cfg, job, meta, mix, source_duration)
+    if mix.exists():
+        try:
+            _verify_mix_duration(cfg, mix, source_duration)
+        except (ToolError, ArchiveVerifyError):
+            log.warning("%s: rebuilding invalid cached audio mix", job.id)
+        else:
+            return _store_archive(cfg, job, mix, dest_dir, source_duration)
+    _encode_mix(cfg, job, meta, mix, source_duration)
+    return _store_archive(cfg, job, mix, dest_dir, source_duration)
+
+
+def _store_archive(cfg: Config, job: Job, mix: Path, dest_dir: Path, source_duration: float) -> dict:
+    """Only copy a previously checked mix. Verify the destination independently."""
 
     checksums = {}
     for source in (mix, job.work / "transcript.json", job.meta_path):
@@ -664,15 +695,19 @@ def _encode_mix(cfg: Config, job: Job, meta: dict, out: Path, duration_s: float)
             "-ac", "1", "-c:a", "libopus", "-b:a", cfg.opus_bitrate,
             "-f", "opus", str(tmp),
         ]
-    run(cmd, timeout_s=3600)
-    tmp.rename(out)
+    try:
+        run(cmd, timeout_s=3600)
+        _verify_mix_duration(cfg, tmp, duration_s)
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _verify_mix_duration(cfg: Config, dest_mix: Path, source_duration: float,
                          tolerance_s: float = 2.0) -> None:
     """The destination audio must cover the longest source track."""
     dest_duration = ffprobe_duration_s(cfg.tool_ffprobe, dest_mix)
-    if dest_duration < source_duration - tolerance_s:
+    if not math.isfinite(dest_duration) or dest_duration <= 0 or dest_duration < source_duration - tolerance_s:
         dest_mix.unlink(missing_ok=True)
         raise ArchiveVerifyError(
             f"archived mix.opus is {dest_duration:.1f}s but the longest source track "

@@ -148,6 +148,6 @@ def find_loop_runs(segments: list[dict]) -> list[int]:
 def describe(finding: dict) -> str:
     return (
         f"transcript looks looped ({finding['rule']}): {finding['repeats']}x "
-        f"{finding['text']!r} — repeated lines cover {finding['span_s']}s "
+        f"repeated lines cover {finding['span_s']}s "
         f"({finding['span_fraction']:.0%} of the audio)"
     )

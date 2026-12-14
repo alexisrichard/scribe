@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -13,11 +14,19 @@ from .util import ToolError, parse_iso
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Apply only to the CLI process. Do not change permissions of existing data.
+    os.umask(0o077)
     parser = argparse.ArgumentParser(prog="scribe", description="scribe pipeline")
     parser.add_argument("-v", "--verbose", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("status", help="daemon state, queue depth, last job")
+    status = sub.add_parser("status", help="daemon state, queue depth, last job")
+
+    detail = status.add_mutually_exclusive_group()
+    detail.add_argument("--storage", action="store_true",
+                        help="show local folders and disk use of failed jobs")
+    detail.add_argument("--report", action="store_true",
+                        help="print a JSON summary without paths, logs or meeting content")
 
     p_process = sub.add_parser("process", help="manually enqueue audio as a job")
     p_process.add_argument("audio", nargs="?", type=Path, help="single-track audio file")
@@ -26,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     p_process.add_argument("--language", help="pinned language code; omitted = measured detection with a confidence floor (D-20)")
     p_process.add_argument("--started-at", help="ISO8601 start; default derived from file mtime")
     p_process.add_argument("--speakers", type=int, help="number of distinct voices for diarization — an exact cluster count, never set it above the real number (single-track; default from config)")
-    p_process.add_argument("--run", action="store_true", help="run the worker immediately after")
+    p_process.add_argument("--run", action="store_true", help="run the worker, return 0 for done, 1 for failed, 3 for deferred")
 
     sub.add_parser("worker", help="drain the inbox (used by launchd)")
 
@@ -46,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(cfg, verbose=args.verbose)
 
     if args.command == "status":
-        return cmd_status(cfg)
+        return cmd_status(cfg, storage=args.storage, report=args.report)
     if args.command == "process":
         return cmd_process(cfg, args)
     if args.command == "worker":
@@ -61,28 +70,47 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
-def cmd_status(cfg) -> int:
-    from .worker import recording_active
+def cmd_status(cfg, *, storage: bool = False, report: bool = False) -> int:
+    from . import diagnostics
+    from .worker import PIPELINE, recording_active
 
     def count(path: Path) -> int:
         return sum(1 for p in path.iterdir() if p.is_dir()) if path.exists() else 0
 
+    counts = {key: count(getattr(cfg, key)) for key in ("inbox", "processing", "failed", "done")}
+    stages = {"progress", "cleanup", *(name for name, _ in PIPELINE)}
+    failures = [diagnostics.read_failure(job, stages) for job in sorted(cfg.failed.iterdir())
+                if job.is_dir() and not job.is_symlink()] if cfg.failed.exists() else []
+    if report:
+        print(json.dumps({"counts": counts, "failures": failures}))
+        return 0
+
     print(f"recording:   {'YES' if recording_active(cfg) else 'no'}")
-    lock_held = _lock_held(cfg)
-    print(f"worker:      {'running' if lock_held else 'idle'}")
-    print(f"inbox:       {count(cfg.inbox)}")
-    print(f"processing:  {count(cfg.processing)}")
-    print(f"failed:      {count(cfg.failed)}  {'<-- needs attention' if count(cfg.failed) else ''}")
-    print(f"done:        {count(cfg.done)}")
+    print(f"worker:      {'running' if _lock_held(cfg) else 'idle'}")
+    for key, depth in counts.items():
+        warning = "  <-- needs attention" if key == "failed" and depth else ""
+        print(f"{key + ':':13}{depth}{warning}")
+
+    if storage:
+        print(f"jobs:        {cfg.jobs_root}")
+        print(f"archive:     {cfg.archive}")
+        print(f"state:       {cfg.state_dir}")
+        print(f"vault:       {cfg.vault}")
+        print(f"notes:       {cfg.transcript_directory()}")
+        print("Sync services and assistants with vault access can read the notes.")
+        try:
+            size = sum(p.stat().st_size for p in cfg.failed.rglob("*")
+                       if not p.is_symlink() and p.is_file())
+            print(f"failed size: {size / 1_048_576:.2f} MiB")
+        except OSError:
+            print("failed size: unavailable")
 
     last = _last_done(cfg)
     if last:
-        print(f"last done:   {last}")
-    for failed_job in sorted(cfg.failed.iterdir()) if cfg.failed.exists() else []:
-        failure_path = failed_job / "failure.json"
-        if failure_path.exists():
-            failure = json.loads(failure_path.read_text())
-            print(f"  failed {failed_job.name}: [{failure['stage']}] {failure['error'][:120]}")
+        print(f"last done:   {diagnostics.display_id(last)}")
+    for failure in failures:
+        message = diagnostics.describe(failure["code"], failure.get("segment"))
+        print(f"  failed {failure['job_id']}: [{failure['stage']}] {message}")
     return 0
 
 
@@ -109,6 +137,7 @@ def cmd_process(cfg, args) -> int:
     from datetime import datetime
 
     from .enqueue import enqueue
+    from .recording import JobDeferred
     from .language import LanguageDetectionError
 
     started_at = None
@@ -130,16 +159,31 @@ def cmd_process(cfg, args) -> int:
     except (ValueError, FileNotFoundError, ToolError) as e:
         print(f"scribe process: {e}", file=sys.stderr)
         return 1
+    except JobDeferred:
+        print("scribe process: retry language detection after recording stops", file=sys.stderr)
+        return 1
     except LanguageDetectionError as e:
         print(f"scribe process: {e}", file=sys.stderr)
         return 1
     print(f"enqueued {job_id}")
 
-    if args.run:
-        from .worker import drain
-        completed = drain(cfg)
-        print(f"completed {completed} job(s)")
-    return 0
+    if not args.run:
+        return 0
+
+    from .worker import drain
+    drain(cfg)
+    # A worker can process other jobs, or another worker may already own this one.
+    if (cfg.inbox / job_id).is_dir() or (cfg.processing / job_id).is_dir():
+        print(f"deferred {job_id}")
+        return 3
+    if (cfg.done / job_id).is_dir():
+        print(f"completed {job_id}")
+        return 0
+    if (cfg.failed / job_id).is_dir() or any(cfg.failed.glob(f"{job_id}-attempt*")):
+        print(f"failed {job_id}", file=sys.stderr)
+    else:
+        print(f"cannot confirm completion of {job_id}", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

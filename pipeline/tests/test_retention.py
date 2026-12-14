@@ -13,7 +13,10 @@ def seed_archive(cfg, job_id: str, with_audio: bool = True) -> Path:
     if with_audio:
         (job_dir / "mix.opus").write_bytes(b"opus" * 100)
     (job_dir / "transcript.json").write_text(json.dumps({"segments": []}))
-    (job_dir / "meta.json").write_text(json.dumps({"job_id": job_id}))
+    started = datetime.strptime(job_id[:-7], "%Y-%m-%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    (job_dir / "meta.json").write_text(json.dumps({
+        "schema_version": 1, "job_id": job_id, "started_at": started.isoformat(),
+    }))
     return job_dir
 
 
@@ -48,3 +51,44 @@ class TestRetention:
     def test_missing_audio_already_expired_is_fine(self, cfg):
         seed_archive(cfg, OLD, with_audio=False)
         assert expired_audio(cfg) == []
+
+def test_expiry_requires_a_known_utc_date_and_matching_identity(cfg, caplog):
+    bad = ["01-reunion", "2026-02-31T120000Z-abcdef", "2026-01-05T100000Z-no"]
+    for name in bad:
+        directory = cfg.archive / "2026" / name
+        directory.mkdir(parents=True)
+        (directory / "mix.opus").write_bytes(b"synthetic")
+        (directory / "meta.json").write_text("{}")
+    directory = seed_archive(cfg, OLD)
+    for data in ("{", "[]", "{}", json.dumps({"job_id": OLD, "schema_version": 1,
+                                             "started_at": "2026-01-06T10:00:00Z"})):
+        (directory / "meta.json").write_text(data)
+        assert not expired_audio(cfg)
+    assert "retention skipped" in caplog.text
+    assert run_retention(cfg, apply=True) == 0
+    assert len(list(cfg.archive.rglob("mix.opus"))) == 4
+
+
+def test_cutoff_is_strict_and_uses_utc(cfg, monkeypatch):
+    from scribe_pipeline import retention
+    directory = seed_archive(cfg, OLD)
+    exact = datetime(2026, 1, 5, 10, tzinfo=timezone.utc) + timedelta(days=cfg.retention_audio_days)
+    monkeypatch.setattr(retention, "utc_now", lambda: exact)
+    assert not expired_audio(cfg)
+    monkeypatch.setattr(retention, "utc_now", lambda: exact + timedelta(seconds=1))
+    assert len(expired_audio(cfg)) == 1
+    other_year = cfg.archive / "2025"
+    other_year.mkdir()
+    directory.rename(other_year / OLD)
+    assert not expired_audio(cfg)
+
+
+def test_apply_rechecks_metadata(cfg, monkeypatch):
+    from scribe_pipeline import retention
+    directory = seed_archive(cfg, OLD)
+    selection = expired_audio(cfg)
+    assert selection
+    (directory / "meta.json").unlink()
+    monkeypatch.setattr(retention, "expired_audio", lambda _: selection)
+    assert run_retention(cfg, apply=True) == 0
+    assert (directory / "mix.opus").exists()

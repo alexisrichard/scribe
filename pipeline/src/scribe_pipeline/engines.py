@@ -31,7 +31,8 @@ import unicodedata
 from pathlib import Path
 
 from .config import Config
-from .util import ToolError, atomic_write_json, read_json, run
+from .recording import run
+from .util import ToolError, atomic_write_json, read_json
 
 log = logging.getLogger("scribe")
 
@@ -51,8 +52,8 @@ _NOISE_SEGMENTS = {"[blank_audio]", "[silence]", "(silence)",
 # VAD (D-11) normally stops the model ever seeing that silence, so this is a
 # backstop for the case where VAD passes low-level noise through. It is a
 # deliberate exception to D-05's verbatim rule: these lines are provably not
-# speech, so dropping them makes the record more faithful, not less. Every drop
-# is logged with its timestamp.
+# speech, so dropping them makes the record more faithful, not less. The log
+# contains only the count.
 # Written in the normalized form `_is_artifact_line` produces: accents folded,
 # lowercase, every non-alphanumeric run collapsed to one space. That is what
 # makes "Sous-titrage : Société Radio-Canada." and "Sous-titrage Société
@@ -89,7 +90,7 @@ def _apple(cfg: Config, audio: Path, *, locale: str, out: Path, duration_s: floa
         cmd += ["--glossary", str(cfg.glossary)]
     # ~133x realtime measured on a 54-minute meeting; the slack is for a
     # first-run model download, which can take minutes on a slow link.
-    run(cmd, timeout_s=duration_s * 2 + 600)
+    run(cmd, cfg=cfg, timeout_s=duration_s * 2 + 600)
     return read_json(out)
 
 
@@ -107,7 +108,7 @@ def _whisper(cfg: Config, audio: Path, *, language: str, locale: str, out: Path,
         if not path.exists():
             raise ToolError(
                 f"whisper {label} not found at {path} — run bootstrap.sh, or fix "
-                f"[transcribe.whisper] in the config"
+                "[transcribe.whisper] in the config", code="model"
             )
 
     prepared = work_prefix.with_name(work_prefix.name + "-16k.wav")
@@ -120,7 +121,7 @@ def _whisper(cfg: Config, audio: Path, *, language: str, locale: str, out: Path,
         # extension and ".part" means nothing to it.
         run([cfg.tool_ffmpeg, "-y", "-loglevel", "error", "-i", str(audio),
              "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", str(partial)],
-            timeout_s=duration_s + 600)
+            cfg=cfg, timeout_s=duration_s + 600)
         partial.rename(prepared)
 
     raw_prefix = work_prefix.with_name(work_prefix.name + "-raw")
@@ -140,7 +141,7 @@ def _whisper(cfg: Config, audio: Path, *, language: str, locale: str, out: Path,
     started = time.monotonic()
     # Slowest measured configuration was 5.4x realtime; 1x duration is ~5x the
     # observed need, and the floor covers model load on short tracks.
-    run(cmd, timeout_s=duration_s + 900)
+    run(cmd, cfg=cfg, timeout_s=duration_s + 900)
     elapsed = time.monotonic() - started
 
     result = _from_whisper_json(
@@ -164,35 +165,39 @@ def _from_whisper_json(raw: dict, *, engine: str, locale: str,
         # otherwise yield zero segments, publish an empty note, archive it, and
         # lose a meeting with no error anywhere — the exact silent-omission
         # failure D-21 rejected SpeechAnalyzer for.
-        raise ToolError(f"malformed whisper JSON: no 'transcription' key (got {sorted(raw)})")
+        raise ToolError("malformed whisper JSON: no 'transcription' key")
 
     segments: list[dict] = []
-    dropped: list[tuple[float, str]] = []
-    for item in raw["transcription"]:
+    dropped = 0
+    for index, item in enumerate(raw["transcription"]):
+        if not isinstance(item, dict) or not isinstance(item.get("text", ""), str):
+            raise ToolError(f"malformed whisper JSON in segment {index}",
+                            code="segment", segment=index)
         text = item.get("text", "").strip()
         if not text or text.lower() in _NOISE_SEGMENTS:
             continue
         if _is_artifact_line(text):
-            dropped.append((item.get("offsets", {}).get("from", 0) / 1000.0, text))
+            dropped += 1
             continue
         try:
             start = item["offsets"]["from"] / 1000.0
             end = item["offsets"]["to"] / 1000.0
             words = _shift_into_segment(
                 _words_from_tokens(item.get("tokens", [])), start, end)
-        except (KeyError, TypeError) as e:
-            raise ToolError(f"malformed whisper JSON: {e!r} in segment {text[:60]!r}") from e
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ToolError(f"malformed whisper JSON in segment {index}",
+                            code="segment", segment=index) from None
         segments.append({"start": start, "end": end, "text": text, "words": words})
 
-    for at, text in dropped:
-        log.info("dropped Whisper subtitle boilerplate at %.1fs: %r", at, text[:80])
+    if dropped:
+        log.info("dropped %d Whisper subtitle lines", dropped)
 
     return {
         "engine": engine,
         "locale": locale,
         "audio_duration_s": audio_duration_s,
         "elapsed_s": elapsed_s,
-        "artifacts_dropped": len(dropped),
+        "artifacts_dropped": dropped,
         "segments": segments,
     }
 
