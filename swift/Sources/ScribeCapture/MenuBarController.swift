@@ -141,7 +141,8 @@ final class MenuBarController: NSObject {
     private func render(isRecording: Bool, since: Date?) {
         guard let button = statusItem.button else { return }
         let symbol = isRecording ? "record.circle.fill" : "waveform"
-        let description = isRecording ? "scribe: RECORDING" : "scribe: idle"
+        let starting = isRecording && since == nil
+        let description = starting ? "scribe: starting" : (isRecording ? "scribe: RECORDING" : "scribe: idle")
         var image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)
 
         if isRecording {
@@ -162,9 +163,11 @@ final class MenuBarController: NSObject {
         button.contentTintColor = nil
         button.toolTip = description
 
-        if isRecording, let since {
-            let elapsed = Int(Date().timeIntervalSince(since))
-            let text = String(format: " %d:%02d", elapsed / 60, elapsed % 60)
+        if isRecording {
+            let text = since.map { start in
+                let elapsed = max(0, Int(Date().timeIntervalSince(start)))
+                return String(format: " %d:%02d", elapsed / 60, elapsed % 60)
+            } ?? " Starting…"
             // Red, bold, monospaced digits so the timer neither flickers in
             // width nor fades into the menu bar.
             button.attributedTitle = NSAttributedString(string: text, attributes: [
@@ -175,10 +178,11 @@ final class MenuBarController: NSObject {
             button.attributedTitle = NSAttributedString(string: "")
         }
 
+        if starting { button.window?.displayIfNeeded() }
         if let menu = statusItem.menu {
             // Start items and stop/discard are mutually exclusive: offering
             // "Teams meeting" mid-recording invites a click that silently does
-            // nothing (beginCapture guards on isRunning).
+            // nothing (beginCapture guards on isRecording).
             for tag in Tag.startItems { menu.item(withTag: tag)?.isHidden = isRecording }
             menu.item(withTag: Tag.stop)?.isHidden = !isRecording
             menu.item(withTag: Tag.discard)?.isHidden = !isRecording
@@ -189,7 +193,7 @@ final class MenuBarController: NSObject {
         tickTimer?.invalidate()
         let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.controller.isRecording else { return }
+                guard let self, self.controller.recordingSince == since else { return }
                 self.render(isRecording: true, since: since)
             }
         }

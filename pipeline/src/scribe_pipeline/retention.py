@@ -38,8 +38,17 @@ def _eligible(cfg: Config, audio: Path, cutoff: datetime) -> bool:
         if not isinstance(meta, dict) or meta.get("schema_version") != 1 or meta.get("job_id") != job.name:
             raise ValueError
         start = datetime.fromisoformat(meta["started_at"])
-        if start.tzinfo is None or start.astimezone(timezone.utc).replace(microsecond=0) != stamp:
+        if start.tzinfo is None:
             raise ValueError
+        start = start.astimezone(timezone.utc)
+        # Older Mac daemons named the folder before opening Core Audio and
+        # stamped live metadata afterwards, both at whole-second precision.
+        if start.replace(microsecond=0) != stamp and not (
+            meta.get("source") == "mac" and meta.get("time_source") == "exact"
+            and start - stamp == timedelta(seconds=1)
+        ):
+            raise ValueError
+        # Use the later, observed start even when startup crossed midnight.
         return start < cutoff
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         log.warning("retention skipped an archive with an unverified date or identity")

@@ -1,0 +1,71 @@
+name: ci
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  capture:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Validate installer scripts and launch agent
+        run: |
+          zsh -n bootstrap.sh
+          zsh -n scripts/build-app.sh
+          zsh -n scripts/link-onnxruntime.sh
+          plutil -lint launchd/*.plist.template
+      - name: Build helpers and run synthetic capture tests
+        working-directory: swift
+        run: |
+          swift build -c release
+          swift test -c release
+
+  pipeline:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - name: Check audio tools
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            brew install ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
+      - name: Test the locked pipeline and build its wheel
+        working-directory: pipeline
+        run: |
+          uv sync --locked --python 3.13
+          ../scripts/link-onnxruntime.sh .venv
+          uv run --frozen pytest -q
+          uv build --wheel --python 3.13
+
+  macos-checks:
+    needs: [capture, pipeline]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require every test job to succeed
+        env:
+          PASSED: >-
+            ${{ needs.capture.result == 'success' &&
+                needs.pipeline.result == 'success' }}
+        run: test "$PASSED" = true

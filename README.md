@@ -27,6 +27,16 @@ bootstrap.sh    whole stack from a fresh checkout, idempotent
 
 Then run the "Remaining manual steps" it prints (calendar permission).
 
+The menu bar turns red and shows **Starting…** before Scribe opens the audio devices.
+The timer starts when capture is live. Stop and discard work during startup.
+
+## Development
+
+[macOS CI](.github/workflows/ci.yml) runs on branch pushes, pull requests and merge
+groups. The `macos-checks` status requires the Swift and Python jobs. Use this status
+in the branch ruleset to require both before merging. The tests use synthetic audio.
+They do not require microphone access or install the app.
+
 ## Storage and diagnostics
 
 Keep recordings, the archive and the state directory on local storage outside the vault.
@@ -64,7 +74,9 @@ Keep the failed job until you verify the new note and archive.
 
 The worker checks a cached mix before reuse and rebuilds it from the originals if needed.
 `scribe retention` previews expiry. Only `--apply` deletes audio. The archive year, job ID
-and UTC start in v1 metadata must agree. Scribe skips ambiguous entries for manual review.
+and UTC start in v1 metadata must agree. Older live Mac captures marked `time_source = exact`
+may start exactly one second later than the job ID. The later time determines expiry.
+Scribe skips ambiguous entries for manual review.
 
 ## Model verification
 

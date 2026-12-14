@@ -21,10 +21,12 @@ final class RecordingController {
     weak var delegate: RecordingControllerDelegate?
 
     private let config: Config
-    private let engine = CaptureEngine()
+    typealias OpenAudio = @Sendable (Config, AudioProcess?, URL) async throws -> sending CaptureEngine
+    private let openAudio: OpenAudio
+    private var engine = CaptureEngine()
+    private(set) var startup: Task<Void, Never>?
     private var staging: URL?
     private var jobID: String?
-    private var target: AudioProcess?
     private var heartbeat: Timer?
     private var watchdog: Timer?
     private var lastFrameCount: AVAudioFramePosition = 0
@@ -38,15 +40,16 @@ final class RecordingController {
     private var recoveryTimer: Timer?
     private var pendingDiscards = Set<String>()
 
-    var isRecording: Bool { engine.isRunning }
+    var isRecording: Bool { startup != nil || engine.isRunning }
     var recordingSince: Date? { engine.startedAt }
 
     private let notify: (String, String) -> Void
 
     init(config: Config, notify: @escaping (String, String) -> Void = {
         Notifications.post(title: $0, body: $1)
-    }) {
+    }, openAudio: @escaping OpenAudio = RecordingController.openDevices) {
         self.config = config
+        self.openAudio = openAudio
         self.notify = notify
     }
 
@@ -115,41 +118,75 @@ final class RecordingController {
         beginCapture(target: process)
     }
 
-    /// `target == nil` means mic-only (in-person).
+    // Open off the main actor. Only the completed engine crosses back to
+    // AppKit, so no UI action can race a partially configured device.
+    private nonisolated static func openDevices(config: Config, target: AudioProcess?,
+                                                staging: URL) async throws -> sending CaptureEngine {
+        try Task.checkCancellation()
+        let engine = CaptureEngine()
+        if let target {
+            try engine.start(target: target, directory: staging,
+                             blocklist: config.blocklist, families: config.families)
+        } else {
+            try engine.startMicOnly(directory: staging)
+        }
+        return engine
+    }
+
+    /// A nil target means mic-only (in-person).
     func beginCapture(target: AudioProcess?, startupNote: String? = nil) {
-        guard !engine.isRunning else { return }
-        self.startupNote = startupNote
-        let startedAt = Date()
+        guard !isRecording else { return }
+        let staging: URL
+        let jobID: String
         do {
-            let (staging, jobID) = try JobWriter.makeStagingDirectory(config: config,
-                                                                     startedAt: startedAt)
-            self.staging = staging
-            self.jobID = jobID
-            self.target = target
-            // Signal the worker before Core Audio starts writing samples.
-            writeRecordingState(recording: true, jobID: jobID)
-            if let target {
-                try engine.start(target: target, directory: staging,
-                                 blocklist: config.blocklist,
-                                 families: config.families)
-            } else {
-                try engine.startMicOnly(directory: staging)
-            }
-            startHeartbeat()
-            startWatchdog()
-            delegate?.recordingStateChanged(isRecording: true, since: engine.startedAt)
-            let what = target.map { appName(for: $0.appBundleID) ?? $0.appBundleID }
-                ?? "In person — microphone only"
-            notify("Recording started", startupNote ?? what)
+            (staging, jobID) = try JobWriter.makeStagingDirectory(config: config, startedAt: Date())
         } catch {
-            Log.error("capture failed to start: code \((error as NSError).code)")
-            if let staging {
+            notify("Recording did not start", error.localizedDescription)
+            return
+        }
+        self.staging = staging
+        self.jobID = jobID
+        self.startupNote = startupNote
+        // Keep both the worker gate and the consent indicator active while
+        // opening devices, including during a slow permission prompt.
+        writeRecordingState(recording: true, jobID: jobID)
+        startHeartbeat()
+        startup = Task {
+            do {
+                try Task.checkCancellation()
+                engine = try await openAudio(config, target, staging)
+            } catch {
+                startup = nil
+                if pendingDiscards.contains(jobID) {
+                    finishDiscard(staging)
+                    return
+                }
+                stopHeartbeat()
                 clearRecordingState()
                 JobWriter.discard(staging: staging)
+                reset()
+                delegate?.recordingStateChanged(isRecording: false, since: nil)
+                if !Task.isCancelled {
+                    Log.error("capture failed to start: code \((error as NSError).code)")
+                    notify("Recording did not start", error.localizedDescription)
+                }
+                return
             }
-            reset()
-            notify("Recording did not start", error.localizedDescription)
+            startup = nil
+            // A stop or panic can arrive while AudioDeviceStart is in flight.
+            if pendingDiscards.contains(jobID) {
+                discardCapture()
+            } else if Task.isCancelled {
+                endCapture()
+            } else {
+                startWatchdog()
+                delegate?.recordingStateChanged(isRecording: true, since: engine.startedAt)
+                let what = target.map { appName(for: $0.appBundleID) ?? $0.appBundleID }
+                    ?? "In person — microphone only"
+                notify("Recording started", startupNote ?? what)
+            }
         }
+        delegate?.recordingStateChanged(isRecording: true, since: nil)
     }
 
     /// First audio process object belonging to `bundleID`'s family, if the app
@@ -178,6 +215,10 @@ final class RecordingController {
 
     /// Normal end: finalize into inbox/ if the recording is worth keeping.
     func endCapture() {
+        if let startup {
+            startup.cancel()
+            return
+        }
         guard engine.isRunning, let staging, let jobID else { return }
         let bundleID = engine.targetBundleID
         guard let result = engine.stop() else { return }
@@ -265,13 +306,26 @@ final class RecordingController {
 
     /// Panic path: stop now, delete everything, produce no job.
     func discardCapture() {
-        guard engine.isRunning, let staging else { return }
+        guard let staging else { return }
+        if let startup {
+            // Persist panic immediately, but never delete an open file.
+            pendingDiscards.insert(staging.lastPathComponent)
+            JobWriter.markDiscard(staging: staging)
+            startup.cancel()
+            return
+        }
+        guard engine.isRunning else { return }
         _ = engine.stop()
+        finishDiscard(staging)
+    }
+
+    private func finishDiscard(_ staging: URL) {
         stopHeartbeat()
         stopWatchdog()
         clearRecordingState()
         let result = JobWriter.discard(staging: staging)
-        if result != .deleted { pendingDiscards.insert(staging.lastPathComponent) }
+        if result == .deleted { pendingDiscards.remove(staging.lastPathComponent) }
+        else { pendingDiscards.insert(staging.lastPathComponent) }
         reset()
         delegate?.recordingStateChanged(isRecording: false, since: nil)
         switch result {
@@ -287,7 +341,6 @@ final class RecordingController {
     private func reset() {
         staging = nil
         jobID = nil
-        target = nil
         startupNote = nil
     }
 
@@ -302,7 +355,7 @@ final class RecordingController {
     /// A daemon killed mid-recording leaves a staging folder with valid,
     /// incrementally written audio. Finalize it rather than losing the meeting.
     func recoverOrphans() {
-        guard !engine.isRunning else { return }
+        guard !isRecording else { return }
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: config.tmp, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
         for entry in entries where entry.hasDirectoryPath {
@@ -470,7 +523,7 @@ final class RecordingController {
         heartbeat?.invalidate()
         let timer = Timer.scheduledTimer(withTimeInterval: config.heartbeatS, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.engine.isRunning else { return }
+                guard let self, self.isRecording else { return }
                 self.writeRecordingState(recording: true, jobID: self.jobID)
             }
         }

@@ -92,3 +92,39 @@ def test_apply_rechecks_metadata(cfg, monkeypatch):
     monkeypatch.setattr(retention, "expired_audio", lambda _: selection)
     assert run_retention(cfg, apply=True) == 0
     assert (directory / "mix.opus").exists()
+
+
+def test_previous_mac_startup_delay_uses_later_cutoff(cfg, monkeypatch):
+    from scribe_pipeline import retention
+    directory = seed_archive(cfg, "2025-12-31T235959Z-legacy")
+    path = directory / "meta.json"
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    path.write_text(json.dumps({**json.loads(path.read_text()), "source": "mac",
+                                "time_source": "exact", "started_at": start.isoformat()}))
+    exact = start + timedelta(days=cfg.retention_audio_days)
+    monkeypatch.setattr(retention, "utc_now", lambda: exact)
+    assert run_retention(cfg, apply=True) == 0
+    assert (directory / "mix.opus").is_file()
+    monkeypatch.setattr(retention, "utc_now", lambda: exact + timedelta(seconds=1))
+    assert run_retention(cfg) == 0
+    assert run_retention(cfg, apply=True) == 1
+    assert not (directory / "mix.opus").exists()
+    assert path.is_file() and (directory / "transcript.json").is_file()
+
+
+def test_startup_delay_exception_is_limited_to_live_mac_jobs(cfg):
+    directory = seed_archive(cfg, OLD)
+    path = directory / "meta.json"
+    meta = json.loads(path.read_text())
+    stamp = datetime.fromisoformat(meta["started_at"])
+    for source, time_source, delay in [
+        ("mac", "exact", -1), ("mac", "exact", 2), ("mac", "exact", 1.5),
+        ("mac", "derived-from-mtime", 1), ("mac", None, 1),
+        ("windows", "exact", 1), (None, "exact", 1),
+    ]:
+        data = {**meta, "source": source, "started_at": (stamp + timedelta(seconds=delay)).isoformat()}
+        if time_source:
+            data["time_source"] = time_source
+        path.write_text(json.dumps(data))
+        assert run_retention(cfg, apply=True) == 0
+        assert (directory / "mix.opus").exists()

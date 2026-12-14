@@ -264,6 +264,10 @@ final class CaptureEngine {
         }
         procID = proc
 
+        if Task.isCancelled {
+            cleanup()
+            throw CancellationError()
+        }
         let startStatus = AudioDeviceStart(aggregateID, proc)
         guard startStatus == noErr else {
             cleanup()
@@ -337,6 +341,10 @@ final class CaptureEngine {
         procID = proc
         micOnlyDevice = inputDevice
 
+        if Task.isCancelled {
+            micOnlyCleanup(device: inputDevice)
+            throw CancellationError()
+        }
         let startStatus = AudioDeviceStart(inputDevice, proc)
         guard startStatus == noErr else {
             micOnlyCleanup(device: inputDevice)

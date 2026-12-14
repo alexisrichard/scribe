@@ -201,9 +201,12 @@ Job folder → `done/`; pruned after `done_keep_days` (default 3). The source wa
 
 `scribe retention` — separate pass, not per-job.
 
-- `mix.opus` expires at `audio_days` (default 90, D-14); age comes from the job-id timestamp,
-  with a strict UTC cutoff. The job ID must be complete and agree with the archive
-  year and the v1 metadata. Skip ambiguous entries and repeat the check before deletion.
+- `mix.opus` expires strictly after `audio_days` (default 90, D-14) from the UTC
+  start in v1 metadata. Require the complete job ID to match the folder and year.
+  The timestamp must match to the second. Older live Mac jobs may have an exact
+  start one second later than the folder timestamp. Use that later time for expiry
+  and exclude derived times from this exception. Skip ambiguous entries and repeat
+  the check before deletion.
 - `transcript.json`, `meta.json`, vault notes: forever. The delete path is hard-restricted to
   the audio filename.
 - **Dry-run is the default**; deletion requires `--apply`. Verified: dry run touches nothing.

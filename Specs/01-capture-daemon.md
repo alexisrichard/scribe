@@ -499,6 +499,9 @@ Nothing else. No preferences window in v1 — config is a TOML file.
 Writes a job folder per `Guidelines/ARCHITECTURE.md`. Critically:
 
 - Assemble in a temp directory, then `rename()` into `inbox/` atomically.
+- Use the request time for the staging folder and the worker gate. At the inbox move,
+  keep the random suffix and use the audio start time for both the job ID and
+  `started_at`. Recovery retains the staging ID and records the derived time source.
 - Write `meta.json` **last** — its presence is the completion signal.
 - Populate `trigger_app`, `bundle_id`, `started_at`, `ended_at`, `source: "mac"`,
   `schema_version`.
@@ -513,6 +516,11 @@ The worker refuses to start a job while a recording is active, checked via
 ```json
 { "recording": true, "job_id": "<current job>", "updated_at": "<ISO8601 UTC>" }
 ```
+
+Before opening audio devices, set the gate and show a red **Starting…** indicator.
+Keep refreshing the gate until startup fails or recording ends. Start the elapsed
+timer only when audio is active. During startup a discard marks the staging folder
+immediately and waits for device cleanup before deleting it.
 
 The daemon must write this on start/stop **and refresh `updated_at` at least every ~60 s while
 recording** — the worker treats anything older than `recording_state_ttl_s` (default 300 s,

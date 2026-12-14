@@ -25,21 +25,26 @@ enum JobWriter {
     }
 
     static func makeJobID(startedAt: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd'T'HHmmss'Z'"
-        formatter.timeZone = TimeZone(identifier: "UTC")
         let alphabet = Array("abcdefghijklmnopqrstuvwxyz0123456789")
         let suffix = String((0..<6).map { _ in alphabet.randomElement()! })
-        return "\(formatter.string(from: startedAt))-\(suffix)"
+        return "\(jobTimestamp(startedAt))-\(suffix)"
+    }
+
+    private static func jobTimestamp(_ date: Date) -> String {
+        iso8601(date).replacingOccurrences(of: ":", with: "")
     }
 
     /// Finalizes a capture into inbox/. Returns the job id.
     @discardableResult
-    static func finalize(config: Config, staging: URL, jobID: String,
+    static func finalize(config: Config, staging: URL, jobID stagingID: String,
                          result: CaptureEngine.Result, bundleID: String?,
                          triggerApp: String?, notes: String?,
                          timeSource: String = "exact") throws -> String {
+        // Staging starts before Core Audio opens. Keep its random suffix and
+        // use the actual first capture time for both fields at the inbox move.
+        // Recovered jobs keep their original identity and derived timestamps.
+        let jobID = timeSource == "exact"
+            ? jobTimestamp(result.startedAt) + stagingID.suffix(7) : stagingID
         // Roles and channel counts come from the engine, which is the only thing
         // that knows what it actually recorded. A mic-only capture reports one
         // track with role "single" — NOT "mic". The pipeline's diarize stage
@@ -128,9 +133,7 @@ enum JobWriter {
             || fm.fileExists(atPath: staging.appendingPathComponent(discardedMarker).path)
     }
 
-    @discardableResult
-    static func discard(staging: URL,
-                        remove: (URL) throws -> Void = FileManager.default.removeItem(at:)) -> DiscardResult {
+    static func markDiscard(staging: URL) {
         let request = discardRequest(staging)
         let fm = FileManager.default
         do {
@@ -144,6 +147,14 @@ enum JobWriter {
                 Log.warn("cannot mark discard of \(staging.lastPathComponent): \(error)")
             }
         }
+    }
+
+    @discardableResult
+    static func discard(staging: URL,
+                        remove: (URL) throws -> Void = FileManager.default.removeItem(at:)) -> DiscardResult {
+        let request = discardRequest(staging)
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: request.path) { markDiscard(staging: staging) }
         do {
             try remove(staging)
         } catch {

@@ -56,6 +56,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         LoginItem.registerOnFirstRun(stateDir: config.stateDir)
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let startup = controller?.startup else { return .terminateNow }
+        controller?.endCapture()
+        Task {
+            await startup.value
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         // Finalize rather than lose a meeting; the controller guards the
         // not-recording case.
