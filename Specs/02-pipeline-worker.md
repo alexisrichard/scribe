@@ -52,7 +52,21 @@ own first token `from: 60`). Re-verify on every whisper.cpp upgrade.
 Each stage records completion in `processing/<job>/progress.json`; stages communicate through
 files in `work/`, never memory. A worker SIGKILLed mid-transcription resumed with the completed
 track cached and only transcribed the remaining one. `publish` is idempotent across the
-crash window (an existing note carrying the same `job_id` is adopted, not duplicated).
+crash window. Publication checks the exact top-level `job_id` in the initial front
+matter and keeps user edits. A conflicting language gets a separate note.
+
+`scribe resume` acquires the worker lock. It accepts a single pending, interrupted or
+failed job and can persist a corrected user language. Before skipping stages, the
+worker reconciles the saved language, locale and echo setting with the current
+request. A language correction invalidates transcription and dependent steps.
+The engine reuses only compatible tracks. An echo setting change recalculates echo
+and its dependent steps. Validation and audio duration results remain available.
+
+Echo analysis reads four seconds of PCM per block and keeps the RMS values. Speaker
+analysis reads one second of PCM per block and retains only the range needed by
+overlapping sentences. Exact timestamp pairs use an index. Older intervals use
+the overlap rule. A new recording interrupts decoding, speaker processing and
+Opus encoding. An interrupted step returns to the inbox without a completion mark.
 
 ---
 
@@ -229,6 +243,7 @@ scribe process <wav> [--language fr] [--started-at ISO] [--speakers N] [--run]
                      # --language omitted = measured detection with a confidence floor
                      #   (pooled 40s windows, engine word-confidence, refuses if unclear)
 scribe process --mic a.wav --sys b.wav   # dual-track manual enqueue
+scribe resume JOB_ID [--language en] [--run]
 scribe worker        # drain the inbox (what launchd runs)
 scribe retention [--apply]
 ```

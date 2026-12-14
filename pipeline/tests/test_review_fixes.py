@@ -217,7 +217,7 @@ def test_invalid_reencode_preserves_previous_archive_and_sources(cfg, monkeypatc
     dest = cfg.archive / job.id[:4] / job.id / "mix.opus"
     dest.parent.mkdir(parents=True)
     dest.write_bytes(b"previous")
-    monkeypatch.setattr(stages, "run", lambda cmd, **kw: Path(cmd[-1]).write_bytes(b"invalid"))
+    monkeypatch.setattr(stages, "run_audio", lambda cmd, **kw: Path(cmd[-1]).write_bytes(b"invalid"))
     with pytest.raises(stages.ToolError):
         stages.archive(cfg, job)
     assert dest.read_bytes() == b"previous"

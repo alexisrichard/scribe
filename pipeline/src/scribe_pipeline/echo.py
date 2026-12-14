@@ -43,10 +43,10 @@ from __future__ import annotations
 import difflib
 import logging
 import re
-import subprocess
 
 from .config import Config
 from .jobs import Job
+from .recording import audio_blocks, require_idle
 
 log = logging.getLogger("scribe")
 
@@ -69,20 +69,21 @@ def _normalise(text: str) -> str:
     return _PUNCT.sub("", text.lower()).strip()
 
 
-def _envelope(cfg: Config, path) -> "list[float]":
-    """RMS per 20 ms frame, via ffmpeg — no new dependency for decoding."""
+def _envelope(cfg: Config, path):
+    """Keep 20 ms RMS values and only four seconds of decoded PCM at a time."""
     import numpy as np
 
-    raw = subprocess.run(
-        [cfg.tool_ffmpeg, "-v", "error", "-i", str(path),
-         "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"],
-        capture_output=True, check=True).stdout
-    x = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-    usable = len(x) // FRAME * FRAME
-    if usable == 0:
-        return np.zeros(0, dtype=np.float32)
-    frames = x[:usable].reshape(-1, FRAME)
-    return np.sqrt((frames * frames).mean(axis=1) + 1e-12)
+    cmd = [cfg.tool_ffmpeg, "-v", "error", "-i", str(path),
+           "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"]
+    values = []
+    for raw in audio_blocks(cmd, cfg=cfg, block_bytes=200 * FRAME * 2, timeout_s=600):
+        # Buffered reads fill each block except at EOF. Drop only the final
+        # partial frame, as in the full-track calculation.
+        x = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+        frames = x[:len(x) // FRAME * FRAME].reshape(-1, FRAME)
+        if frames.size:
+            values.append(np.sqrt((frames * frames).mean(axis=1) + 1e-12))
+    return np.concatenate(values) if values else np.empty(0, dtype=np.float32)
 
 
 def detect(cfg: Config, job: Job, meta: dict) -> dict:
@@ -102,7 +103,9 @@ def detect(cfg: Config, job: Job, meta: dict) -> dict:
     if not mic_segments or not sys_segments:
         return {"skipped": "a track produced no segments"}
 
+    require_idle(cfg)
     mic_env = _envelope(cfg, job.path / roles["mic"])
+    require_idle(cfg)
     sys_env = _envelope(cfg, job.path / roles["sys"])
     n = min(len(mic_env), len(sys_env))
     if n == 0:
@@ -117,6 +120,7 @@ def detect(cfg: Config, job: Job, meta: dict) -> dict:
     suppressed: list[list[float]] = []
     checked = vetoed = 0
     for segment in mic_segments:
+        require_idle(cfg)
         text = _normalise(segment.get("text", ""))
         if len(text) < cfg.echo_min_chars:
             continue

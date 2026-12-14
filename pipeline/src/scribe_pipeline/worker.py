@@ -16,11 +16,12 @@ from pathlib import Path
 import sys
 import time
 
-from . import jobs
+from . import diagnostics, jobs
 from .config import Config
 from .jobs import Job
 from .recording import JobDeferred, recording_active
 from .stages import PIPELINE, validate_track_roles
+from .util import atomic_write_json
 
 log = logging.getLogger("scribe")
 
@@ -41,7 +42,71 @@ def acquire_lock(cfg: Config):
     return handle
 
 
+def requeue(cfg: Config, name: str, language: str | None = None) -> str:
+    """Return one interrupted or failed job to the inbox under the worker lock."""
+    if diagnostics.display_id(name) == "unknown":
+        raise ValueError("Expected the job ID shown by scribe status.")
+    job_id = name.split("-attempt", 1)[0]
+    if language is not None:
+        cfg.locale_for(language)
+    lock = acquire_lock(cfg)
+    try:
+        target = cfg.inbox / job_id
+        choices = [target, cfg.processing / job_id, cfg.failed / name]
+        found = [path for path in choices if path.exists() or path.is_symlink()]
+        if len(found) != 1 or (cfg.done / job_id).exists():
+            raise ValueError("Expected one pending or failed job with this ID.")
+        path = found[0]
+        if (path.name != name or path.is_symlink() or path.is_junction()
+                or not path.is_dir() or jobs.discard_requested(cfg, path)):
+            raise ValueError("Cannot resume this job.")
+        job = Job(path)
+        meta = job.meta()
+        if meta["job_id"] != job_id or meta["schema_version"] != 1:
+            raise ValueError("Job identity mismatch.")
+        if language is not None:
+            atomic_write_json(job.meta_path, {**meta, "language": language, "language_source": "user"})
+        if path != target:
+            cfg.inbox.mkdir(parents=True, exist_ok=True)
+            path.rename(target)
+        return job_id
+    finally:
+        lock.close()
+
+
+def _refresh_progress(cfg: Config, job: Job) -> None:
+    """Reconcile checkpoints with the durable pin even after an interrupted retry."""
+    progress = job.progress()
+    stages = progress["stages"]
+    transcribed = stages.get("transcribe", {})
+    echo = stages.get("echo")
+    invalidate = set()
+    if transcribed:
+        meta = job.meta()
+        language = meta["language"]
+        locale = cfg.locale_for(language)
+        explicit = meta.get("language_source") == "user"
+        if (transcribed.get("language", language) != language
+                or transcribed.get("locale", locale) != locale
+                or (explicit and transcribed.get("language_source") != "user")):
+            invalidate.update(("transcribe", "check", "diarize", "echo"))
+    if echo and echo.get("skipped") != "not a dual-track job":
+        was_enabled = echo.get("skipped") != "disabled in config"
+        if was_enabled != cfg.echo_enabled:
+            invalidate.add("echo")
+    if not cfg.echo_enabled and (job.work / "echo.json").exists():
+        invalidate.add("echo")
+    if invalidate:
+        invalidate.update(("merge", "render", "publish", "archive"))
+        for key in invalidate:
+            stages.pop(key, None)
+        atomic_write_json(job.progress_path, progress)
+
+
 def process_job(cfg: Config, job: Job) -> None:
+    if jobs.discard_requested(cfg, job.path):
+        raise JobDeferred("the capture app requested deletion")
+    _refresh_progress(cfg, job)
     for stage_name, stage_fn in PIPELINE:
         if jobs.discard_requested(cfg, job.path):
             raise JobDeferred("the capture app requested deletion")

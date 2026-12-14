@@ -237,8 +237,12 @@ class TestRunDiarization:
         object.__setattr__(cfg, "diarize_models_dir", model_dir)
 
         audio = np.arange(int(seconds * mod.SAMPLE_RATE), dtype=np.float32)
-        monkeypatch.setattr(mod.subprocess, "run", lambda *a, **k: types.SimpleNamespace(
-            stdout=audio.tobytes()))
+        def fake_blocks(cmd, *, block_bytes, **kwargs):
+            raw = audio.tobytes()
+            for offset in range(0, len(raw), block_bytes):
+                yield raw[offset:offset + block_bytes]
+
+        monkeypatch.setattr(mod, "audio_blocks", fake_blocks)
 
         windows = []
 

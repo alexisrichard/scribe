@@ -1,4 +1,4 @@
-"""The scribe CLI: status, process, worker, retention."""
+"""The scribe CLI: status, process, resume, worker, retention."""
 
 from __future__ import annotations
 
@@ -37,6 +37,11 @@ def main(argv: list[str] | None = None) -> int:
     p_process.add_argument("--speakers", type=int, help="number of distinct voices for diarization — an exact cluster count, never set it above the real number (single-track; default from config)")
     p_process.add_argument("--run", action="store_true", help="run the worker, return 0 for done, 1 for failed, 3 for deferred")
 
+    resume = sub.add_parser("resume", help="requeue a failed or interrupted job")
+    resume.add_argument("job_id", help="job ID from scribe status")
+    resume.add_argument("--language", help="correct the language for every track")
+    resume.add_argument("--run", action="store_true", help="run the worker after requeuing")
+
     sub.add_parser("worker", help="drain the inbox (used by launchd)")
 
     p_retention = sub.add_parser("retention", help="expire old archive audio (DRY RUN by default)")
@@ -58,6 +63,14 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_status(cfg, storage=args.storage, report=args.report)
     if args.command == "process":
         return cmd_process(cfg, args)
+    if args.command == "resume":
+        from .worker import WorkerBusy, requeue
+        try:
+            job_id = requeue(cfg, args.job_id, args.language)
+        except (WorkerBusy, ConfigError, ValueError, OSError, TypeError, KeyError) as error:
+            print(f"scribe resume: {error}", file=sys.stderr)
+            return 1
+        return _queued(cfg, job_id, args.run)
     if args.command == "worker":
         from .worker import drain
         completed = drain(cfg)
@@ -165,9 +178,13 @@ def cmd_process(cfg, args) -> int:
     except LanguageDetectionError as e:
         print(f"scribe process: {e}", file=sys.stderr)
         return 1
+    return _queued(cfg, job_id, args.run)
+
+
+def _queued(cfg, job_id: str, run: bool) -> int:
     print(f"enqueued {job_id}")
 
-    if not args.run:
+    if not run:
         return 0
 
     from .worker import drain

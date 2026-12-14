@@ -16,11 +16,13 @@ config-pinned; titanet beat eres2net wherever both were measured.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import closing
 import logging
-import subprocess
 from pathlib import Path
 
 from .config import Config
+from .recording import audio_blocks, require_idle
 
 log = logging.getLogger("scribe")
 
@@ -39,6 +41,38 @@ class MissingModel(DiarizationError):
     """The speaker model is unavailable."""
 
 
+def _windows(blocks: Iterator[bytes], spans: list[tuple[float, float]]):
+    """Read overlapping sentence windows in audio order, retaining the original index."""
+    import numpy as np
+
+    pcm = bytearray()
+    offset = 0  # Absolute byte position of pcm[0] in the decoded track.
+    for index in sorted(range(len(spans)), key=lambda i: spans[i][0]):
+        start, end = spans[index]
+        # An empty span has no speech. Widening it can capture the next speaker.
+        if end <= start:
+            continue
+        first = max(0, int(start * SAMPLE_RATE)) * 4
+        stop = int(max(end, start + MIN_WINDOW_S) * SAMPLE_RATE) * 4
+        # The next window cannot start earlier. Drop gaps as we read them.
+        drop = min(len(pcm), first - offset)
+        del pcm[:drop]
+        offset += drop
+        while offset + len(pcm) < stop:
+            block = next(blocks, None)
+            if block is None:
+                break
+            skip = min(len(block), first - offset)
+            pcm.extend(block[skip:])
+            offset += skip
+        if pcm and offset == first:
+            # Give the extractor a separate slice so the next read can resize pcm.
+            yield index, np.frombuffer(pcm[:stop - first], dtype="<f4")
+    # Read through EOF to check the decoder exit status.
+    for _ in blocks:
+        pass
+
+
 def run_diarization(cfg: Config, audio: Path, spans: list[tuple[float, float]],
                     num_speakers: int) -> list[dict]:
     """Label each (start, end) span. Returns turns aligned 1:1 with the spans
@@ -52,46 +86,30 @@ def run_diarization(cfg: Config, audio: Path, spans: list[tuple[float, float]],
     if not embedding_model.exists():
         raise MissingModel("model missing")
 
-    try:
-        proc = subprocess.run(
-            [cfg.tool_ffmpeg, "-loglevel", "error", "-i", str(audio),
-             "-ar", str(SAMPLE_RATE), "-ac", "1", "-f", "f32le", "-"],
-            capture_output=True, check=True, timeout=600,
-        )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        raise DiarizationError(f"audio decode failed: {e}") from e
-    samples = np.frombuffer(proc.stdout, dtype=np.float32)
-
+    require_idle(cfg)
+    if not spans:
+        return []
     extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
         sherpa_onnx.SpeakerEmbeddingExtractorConfig(
             model=str(embedding_model), num_threads=4))
-
-    kept: list[tuple[float, float]] = []
-    embeddings = []
-    for start, end in spans:
-        if end <= start:
-            # A sentence whose words all carry one stamp. Two producers, both
-            # whisper-only: a zero-duration token, which whisper emits at a
-            # segment's start (D-21) and which is a whole sentence whenever
-            # that sentence is one word ("Oui."); and trailing words that
-            # `engines._shift_into_segment` clamped to (seg_end, seg_end).
-            # Widening forward would embed the 0.6 s AFTER the sentence —
-            # plausibly the next speaker. The widening below was justified on
-            # SpeechAnalyzer spans, where a short span is a real short
-            # utterance; an empty span is no utterance at all.
-            continue
-        window_end = max(end, start + MIN_WINDOW_S)
-        window = samples[int(start * SAMPLE_RATE):int(window_end * SAMPLE_RATE)]
-        stream = extractor.create_stream()
-        stream.accept_waveform(SAMPLE_RATE, window)
-        stream.input_finished()
-        if not extractor.is_ready(stream):  # span past the end of the audio
-            continue
-        embedding = np.asarray(extractor.compute(stream), dtype=np.float32)
-        if not np.all(np.isfinite(embedding)):  # one NaN row would poison every centroid
-            continue
-        kept.append((start, end))
-        embeddings.append(embedding)
+    cmd = [cfg.tool_ffmpeg, "-loglevel", "error", "-i", str(audio),
+           "-ar", str(SAMPLE_RATE), "-ac", "1", "-f", "f32le", "-"]
+    rows = {}
+    with closing(audio_blocks(cmd, cfg=cfg, block_bytes=SAMPLE_RATE * 4, timeout_s=600)) as blocks:
+        for index, window in _windows(blocks, spans):
+            require_idle(cfg)
+            stream = extractor.create_stream()
+            stream.accept_waveform(SAMPLE_RATE, window)
+            stream.input_finished()
+            if not extractor.is_ready(stream):
+                continue
+            embedding = np.asarray(extractor.compute(stream), dtype=np.float32)
+            if np.all(np.isfinite(embedding)):
+                rows[index] = embedding
+    # Keep clustering and speaker numbering in the original transcript order.
+    order = sorted(rows)
+    kept = [spans[index] for index in order]
+    embeddings = [rows[index] for index in order]
     if len(kept) < len(spans):
         # The only signal that this fired. A whisper.cpp upgrade moving the
         # token time-base again shows up here as quietly fewer labels, never
@@ -102,13 +120,15 @@ def run_diarization(cfg: Config, audio: Path, spans: list[tuple[float, float]],
         return []
 
     fit = np.array([end - start >= MIN_WINDOW_S for start, end in kept])
-    speakers = assign_speakers(np.stack(embeddings), num_speakers, fit=fit)
+    require_idle(cfg)
+    speakers = assign_speakers(np.stack(embeddings), num_speakers, fit=fit, cfg=cfg)
     # The original span, not the widened window: merge matches sentences on it.
     return [{"start": start, "end": end, "speaker": speaker}
             for (start, end), speaker in zip(kept, speakers)]
 
 
-def assign_speakers(embeddings, num_speakers: int, fit=None, max_iter: int = 100) -> list[str]:
+def assign_speakers(embeddings, num_speakers: int, fit=None, max_iter: int = 100,
+                    *, cfg: Config | None = None) -> list[str]:
     """Cosine k-means with deterministic farthest-first seeding (same input,
     same labels — a resumed job must not reshuffle speakers). Centroids are
     fitted on the rows selected by the boolean mask `fit` (all rows if it
@@ -129,12 +149,16 @@ def assign_speakers(embeddings, num_speakers: int, fit=None, max_iter: int = 100
     mean = points.mean(axis=0)
     seeds = [int(np.argmin(points @ mean))]
     while len(seeds) < k:
+        if cfg is not None:
+            require_idle(cfg)
         nearest = np.max(points @ points[seeds].T, axis=1)
         seeds.append(int(np.argmin(nearest)))
     centroids = points[seeds]
 
     assignment = np.argmax(points @ centroids.T, axis=1)
     for _ in range(max_iter):
+        if cfg is not None:
+            require_idle(cfg)
         centroids = np.stack([
             points[assignment == c].mean(axis=0) if np.any(assignment == c) else centroids[c]
             for c in range(k)
@@ -158,15 +182,19 @@ def label_segments(segments: list[dict], turns: list[dict]) -> int:
     unlabelled. IoU rather than raw overlap so a very long turn cannot swallow
     the short turns it overlaps (turns from the pre-D-21 pyannote engine do
     overlap). Mutates segments (sets 'label'); returns how many got a label."""
+    exact = {}
+    for turn in turns:
+        # Keep the first match, including zero-length turns from old jobs.
+        exact.setdefault((turn["start"], turn["end"]), turn["speaker"])
     labelled = 0
     for segment in segments:
+        key = (segment["start"], segment["end"])
+        if key in exact:
+            segment["label"] = exact[key]
+            labelled += 1
+            continue
         best_label, best_score = None, 0.0
         for turn in turns:
-            if (segment["start"], segment["end"]) == (turn["start"], turn["end"]):
-                # The normal case (one turn per sentence), and the only way a
-                # zero-length turn from a pre-guard run can still match.
-                best_label = turn["speaker"]
-                break
             overlap = min(segment["end"], turn["end"]) - max(segment["start"], turn["start"])
             if overlap <= 0:
                 continue

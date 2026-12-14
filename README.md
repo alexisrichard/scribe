@@ -72,6 +72,28 @@ the whole room, import the original as a single file with `scribe process <file>
 using the correct language. If a meeting track is missing, recover that track first.
 Keep the failed job until you verify the new note and archive.
 
+### Resume a failed or interrupted job
+
+Run `scribe status` to find a failed job ID. Use the full folder name, including any
+`-attempt2` suffix. For a queued or interrupted job, use its ID in `inbox/` or
+`processing/`. Wait for the worker to become idle.
+
+```text
+scribe resume JOB_ID
+scribe resume JOB_ID --language en --run
+```
+
+The first command queues the job with its existing language. The second explicitly
+selects English for all tracks and runs the worker. Use a language in
+`[transcribe.locales]`. The exit codes for `--run` are the same as for `scribe process`.
+The worker reuses compatible tracks, recalculates dependent steps when needed and
+leaves the source audio in the job. Completed jobs in `done/` cannot be requeued.
+
+When the recorder starts, the worker pauses background audio work and retries the
+unfinished step later. Disabling echo filtering also disables cached echo marks.
+Publication checks the job ID in the initial note header. A conflicting language
+gets a separate filename so that existing annotations remain intact.
+
 The worker checks a cached mix before reuse and rebuilds it from the originals if needed.
 `scribe retention` previews expiry. Only `--apply` deletes audio. The archive year, job ID
 and UTC start in v1 metadata must agree. Older live Mac captures marked `time_source = exact`

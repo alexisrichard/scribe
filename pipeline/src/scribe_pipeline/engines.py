@@ -151,6 +151,7 @@ def _whisper(cfg: Config, audio: Path, *, language: str, locale: str, out: Path,
         audio_duration_s=duration_s,
         elapsed_s=elapsed,
     )
+    result["language"] = language
     atomic_write_json(out, result)
     # The 16 kHz copy is derivable and large (~100 MB/hour/track). The raw
     # whisper JSON is small and stays for forensics.
